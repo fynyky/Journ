@@ -12,7 +12,7 @@
 		4A0000000000000000000012 /* Journ.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Journ.entitlements; sourceTree = "<group>"; };
 		F17B3D5C30B3459600F89A1B /* Package.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Package.swift; sourceTree = "<group>"; };
 		F17B3D5D30B3459600F89A1B /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
-		F17B3D5E30B3459600F89A1B /* JournalMergeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalMergeTests.swift; sourceTree = "<group>"; };
+		F17B3D5E30B3459600F89A1B /* TextHelpersTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextHelpersTests.swift; sourceTree = "<group>"; };
 		F17B3D5F30B3459600F89A1B /* JournalSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalSessionTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -67,7 +67,7 @@
 		F17B3D6130B3459600F89A1B /* Tests */ = {
 			isa = PBXGroup;
 			children = (
-				F17B3D5E30B3459600F89A1B /* JournalMergeTests.swift */,
+				F17B3D5E30B3459600F89A1B /* TextHelpersTests.swift */,
 				F17B3D5F30B3459600F89A1B /* JournalSessionTests.swift */,
 			);
 			path = Tests;

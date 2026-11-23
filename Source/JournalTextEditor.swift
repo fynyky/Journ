@@ -1,31 +1,32 @@
 // JournalTextEditor.swift
 //
-// The editor: the text view the user types into. It holds the journal's
-// text and tells the session about each edit. It knows nothing about files
-// or syncing.
+// The editor: the view the user types into. It holds the journal's text
+// and tells the session about each edit. It knows nothing about files or
+// syncing.
 //
-// SwiftUI uses it like this:
-//
-//     JournalTextEditor(session: session)
+// The app makes one editor, which lasts as long as the app does, and gives
+// it to the session. The window shows it through a small SwiftUI bridge
+// (see JournalWindow.swift).
 //
 // How it looks, the same on Mac, iPhone and iPad:
 // - The text sits in a centered column at most 66 characters wide.
 // - Half a screen of empty space follows the last line. So at the end of
 //   the journal you write in the middle of the screen, not against its
 //   bottom edge.
+// - When it first appears, the caret is at the end of the text, ready to
+//   write.
 //
 // How this file is laid out:
-// - Shared: the SwiftUI wrapper, the look of the text (`Style`), and how
-//   the session reads and replaces the text (`JournalEditor`).
-// - Mac: `JournalTextView` as an NSTextView inside a scroll view.
-// - iPhone and iPad: `JournalTextView` as a UITextView, which scrolls by
+// - Shared: the look of the text (`Style`), and how the session reads and
+//   replaces the text (`JournalSession.Editor`).
+// - Mac: `JournalTextEditor` is a scroll view, with an NSTextView inside
+//   that only this file sees.
+// - iPhone and iPad: `JournalTextEditor` is a UITextView, which scrolls by
 //   itself.
 //
-// There are two classes named `JournalTextView`, and each platform compiles
-// only its own. Both provide the same five small members, marked "what the
-// shared code needs", so the shared code works with either.
-
-import SwiftUI
+// There are two classes named `JournalTextEditor`, and each platform
+// compiles only its own. Both provide the same six small members, marked
+// "what the shared code needs", so the shared code works with either.
 
 #if os(macOS)
 import AppKit
@@ -36,44 +37,6 @@ private typealias PlatformFont = UIFont
 #endif
 
 // MARK: - Shared
-
-/// The SwiftUI view that shows the text view and connects it to the
-/// session.
-///
-/// The connection is direct, not through SwiftUI state. The session reads
-/// and replaces the text view's own text, so there is only one copy of the
-/// text and nothing to fall out of step.
-struct JournalTextEditor {
-    let session: JournalSession
-}
-
-#if os(macOS)
-extension JournalTextEditor: NSViewRepresentable {
-    /// SwiftUI calls this once. The app quits when its window closes, so
-    /// the view is never made a second time.
-    func makeNSView(context: Context) -> JournalScrollView {
-        let scrollView = JournalScrollView()
-        Task { await session.start(with: scrollView.textView) }
-        return scrollView
-    }
-
-    /// Nothing to do: no SwiftUI state drives the text view.
-    func updateNSView(_ scrollView: JournalScrollView, context: Context) {}
-}
-#else
-extension JournalTextEditor: UIViewRepresentable {
-    /// iOS can rebuild the window, in which case SwiftUI calls this again.
-    /// The session then hands the new view the text the old one had.
-    func makeUIView(context: Context) -> JournalTextView {
-        let textView = JournalTextView()
-        Task { await session.start(with: textView) }
-        return textView
-    }
-
-    /// Nothing to do: no SwiftUI state drives the text view.
-    func updateUIView(_ textView: JournalTextView, context: Context) {}
-}
-#endif
 
 /// How the text looks.
 private enum Style {
@@ -113,11 +76,14 @@ private enum Style {
 
 // MARK: - Mac
 
-/// The scroll view around the text view. It fills the window, so the
-/// scroll bar is at the window's edge and scrolling works anywhere in the
-/// window. The text view inside pads itself to center the text.
-final class JournalScrollView: NSScrollView {
-    let textView = JournalTextView()
+/// The editor on the Mac: a scroll view around the text view. It fills the
+/// window, so the scroll bar is at the window's edge and scrolling works
+/// anywhere in the window. The text view inside pads itself to center the
+/// text.
+final class JournalTextEditor: NSScrollView {
+    var onEdit: (() -> Void)?
+
+    private let textView = JournalTextView()
 
     init() {
         super.init(frame: .zero)
@@ -128,6 +94,7 @@ final class JournalScrollView: NSScrollView {
         automaticallyAdjustsContentInsets = false
         contentInsets = NSEdgeInsetsZero
         documentView = textView
+        textView.onEdit = { [weak self] in self?.onEdit?() }
     }
 
     @available(*, unavailable)
@@ -135,11 +102,55 @@ final class JournalScrollView: NSScrollView {
         fatalError("init(coder:) is not supported")
     }
 
+    // What the shared code needs, in AppKit's terms.
+
+    /// All the text on screen, including anything still being composed.
+    fileprivate var displayedText: String { textView.string }
+
+    fileprivate var composingRange: NSRange? {
+        textView.hasMarkedText() ? textView.markedRange() : nil
+    }
+
+    fileprivate var selection: NSRange {
+        get { textView.selectedRange() }
+        set { textView.setSelectedRange(newValue) }
+    }
+
+    fileprivate func discardComposition() {
+        guard textView.hasMarkedText() else { return }
+        textView.inputContext?.discardMarkedText()
+        textView.unmarkText()
+    }
+
+    fileprivate func replaceCharacters(in range: NSRange, with text: NSAttributedString) {
+        textView.textStorage?.replaceCharacters(in: range, with: text)
+    }
+
+    fileprivate func clearUndoHistory() {
+        textView.undoManager?.removeAllActions()
+    }
+
+    /// Puts the caret at the end of the text and scrolls there, so that
+    /// the last line is in the middle of the window.
+    func showEnd() {
+        window?.makeFirstResponder(textView)
+        selection = NSRange(location: (displayedText as NSString).length, length: 0)
+        textView.scrollToEndOfDocument(nil)
+    }
+
     /// AppKit calls this on every resize. It passes the new visible size
     /// on to the text view.
     override func tile() {
         super.tile()
         textView.updateLayout(forViewport: contentView.bounds.size)
+    }
+
+    /// Shows the end as soon as the editor is in a window. The journal may
+    /// have been read before the window appeared, and then there was no
+    /// window to show the end in.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { showEnd() }
     }
 }
 
@@ -151,7 +162,7 @@ final class JournalScrollView: NSScrollView {
 /// exactly, so the view's height, and with it the position of the bottom,
 /// is always right. TextKit 2 estimates the height of text that is off
 /// screen.
-final class JournalTextView: NSTextView {
+private final class JournalTextView: NSTextView {
     var onEdit: (() -> Void)?
 
     /// The space above the first line.
@@ -195,27 +206,6 @@ final class JournalTextView: NSTextView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
-    }
-
-    // What the shared code needs, in AppKit's terms.
-
-    fileprivate var plainText: String { string }
-
-    fileprivate var composingRange: NSRange? { hasMarkedText() ? markedRange() : nil }
-
-    fileprivate var selection: NSRange {
-        get { selectedRange() }
-        set { setSelectedRange(newValue) }
-    }
-
-    fileprivate func discardComposition() {
-        guard hasMarkedText() else { return }
-        inputContext?.discardMarkedText()
-        unmarkText()
-    }
-
-    fileprivate func replace(_ range: NSRange, with text: NSAttributedString) {
-        textStorage?.replaceCharacters(in: range, with: text)
     }
 
     /// AppKit calls this for the user's edits, undo and redo included. It
@@ -264,20 +254,6 @@ final class JournalTextView: NSTextView {
         NSPoint(x: textContainerInset.width, y: Self.topPadding)
     }
 
-    /// Puts the caret in the editor as soon as it is in a window.
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        window?.makeFirstResponder(self)
-    }
-
-    /// Puts the caret at the end of the text and scrolls there, so that
-    /// the last line is in the middle of the window.
-    func showEnd() {
-        window?.makeFirstResponder(self)
-        selection = NSRange(location: (plainText as NSString).length, length: 0)
-        scrollToEndOfDocument(nil)
-    }
-
     /// AppKit calls this whenever the view resizes to fit its text: on
     /// typing, pasting and loading. If the view was scrolled to the bottom,
     /// this scrolls to the new bottom, so the last line stays in the middle
@@ -305,9 +281,9 @@ final class JournalTextView: NSTextView {
 
 // MARK: - iPhone and iPad
 
-/// A plain-text view. A UITextView scrolls by itself, so there is no
-/// separate scroll view as there is on the Mac.
-final class JournalTextView: UITextView, UITextViewDelegate {
+/// The editor on iPhone and iPad: a plain-text view. A UITextView scrolls
+/// by itself, so there is no separate scroll view as there is on the Mac.
+final class JournalTextEditor: UITextView, UITextViewDelegate {
     var onEdit: (() -> Void)?
 
     /// The space above the first line.
@@ -333,7 +309,8 @@ final class JournalTextView: UITextView, UITextViewDelegate {
 
     // What the shared code needs, in UIKit's terms.
 
-    fileprivate var plainText: String { text }
+    /// All the text on screen, including anything still being composed.
+    fileprivate var displayedText: String { text }
 
     fileprivate var composingRange: NSRange? {
         guard let marked = markedTextRange else { return nil }
@@ -348,7 +325,7 @@ final class JournalTextView: UITextView, UITextViewDelegate {
         set {
             selectedRange = newValue
             // Keeps the end of the journal in view when the caret is there.
-            if NSMaxRange(newValue) == (plainText as NSString).length {
+            if NSMaxRange(newValue) == (displayedText as NSString).length {
                 scrollRangeToVisible(newValue)
             }
         }
@@ -358,10 +335,21 @@ final class JournalTextView: UITextView, UITextViewDelegate {
         unmarkText()
     }
 
-    fileprivate func replace(_ range: NSRange, with text: NSAttributedString) {
+    fileprivate func replaceCharacters(in range: NSRange, with text: NSAttributedString) {
         textStorage.replaceCharacters(in: range, with: text)
         // Replacing text can reset these, so they are set again.
         typingAttributes = Style.attributes
+    }
+
+    fileprivate func clearUndoHistory() {
+        undoManager?.removeAllActions()
+    }
+
+    /// Brings up the keyboard, puts the caret at the end of the text and
+    /// scrolls there. Setting `selection` does the scrolling.
+    func showEnd() {
+        becomeFirstResponder()
+        selection = NSRange(location: (displayedText as NSString).length, length: 0)
     }
 
     /// UIKit calls this for the user's edits, undo and redo included. It
@@ -392,29 +380,25 @@ final class JournalTextView: UITextView, UITextViewDelegate {
         if textContainerInset != inset { textContainerInset = inset }
     }
 
-    /// Puts the caret in the editor as soon as it is in a window.
+    /// Shows the end as soon as the editor is in a window. The journal may
+    /// have been read before the window appeared, and then there was no
+    /// window to show the end in. iOS can also rebuild the window after
+    /// the app has been in the background, which shows the end again.
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { becomeFirstResponder() }
-    }
-
-    /// Brings up the keyboard, puts the caret at the end of the text and
-    /// scrolls there. Setting `selection` does the scrolling.
-    func showEnd() {
-        becomeFirstResponder()
-        selection = NSRange(location: (plainText as NSString).length, length: 0)
+        if window != nil { showEnd() }
     }
 }
 
 #endif
 
 /// What the session uses. It is written once for both platforms, on top of
-/// the five members that each `JournalTextView` provides.
-extension JournalTextView: JournalEditor {
+/// the six members that each `JournalTextEditor` provides.
+extension JournalTextEditor: JournalSession.Editor {
     /// The text, leaving out anything an input method is still composing.
     var contents: String {
-        guard let composing = composingRange else { return plainText }
-        return (plainText as NSString).replacingCharacters(in: composing, with: "")
+        guard let composing = composingRange else { return displayedText }
+        return (displayedText as NSString).replacingCharacters(in: composing, with: "")
     }
 
     /// Changes the text to `newText`, keeping the caret or selection with
@@ -432,17 +416,17 @@ extension JournalTextView: JournalEditor {
         guard newText != contents else { return }
         // A change from outside replaces any text being composed.
         discardComposition()
-        let oldText = plainText
+        let oldText = displayedText
         let oldSelection = selection
-        let start = JournalMerge.remap(cursor: oldSelection.location, from: oldText, to: newText)
+        let start = TextHelpers.remap(cursor: oldSelection.location, from: oldText, to: newText)
         // A plain caret is a selection that ends where it starts.
         let end = oldSelection.length == 0
             ? start
-            : JournalMerge.remap(cursor: NSMaxRange(oldSelection), from: oldText, to: newText)
+            : TextHelpers.remap(cursor: NSMaxRange(oldSelection), from: oldText, to: newText)
 
-        let change = JournalMerge.change(from: oldText, to: newText)
-        replace(change.range, with: NSAttributedString(string: change.text, attributes: Style.attributes))
-        undoManager?.removeAllActions()
+        let change = TextHelpers.change(from: oldText, to: newText)
+        replaceCharacters(in: change.range, with: NSAttributedString(string: change.text, attributes: Style.attributes))
+        clearUndoHistory()
         selection = NSRange(location: start, length: max(0, end - start))
     }
 }

@@ -77,25 +77,28 @@ import os
 
 private let log = Logger(subsystem: "Journ", category: "Session")
 
-/// What the session needs from the view that holds the text. In the app
-/// that is the text view in JournalTextEditor.swift. The tests use a fake.
-@MainActor
-protocol JournalEditor: AnyObject {
-    /// The text as typed. Text that an input method is still composing, as
-    /// when typing Chinese or Japanese, is left out until it is finished.
-    var contents: String { get }
+extension JournalSession {
+    /// What the session needs from the view that holds the text. In the
+    /// app that is JournalTextEditor. The tests use a fake.
+    @MainActor
+    protocol Editor: AnyObject {
+        /// The text as typed. Text that an input method is still composing,
+        /// as when typing Chinese or Japanese, is left out until it is
+        /// finished.
+        var contents: String { get }
 
-    /// Shows `text` in place of what was there. For text that didn't come
-    /// from typing, such as a change from another device. Must not call
-    /// `onEdit`.
-    func replaceText(with text: String)
+        /// Shows `text` in place of what was there. For text that didn't
+        /// come from typing, such as a change from another device. Must
+        /// not call `onEdit`.
+        func replaceText(with text: String)
 
-    /// The editor calls this after each edit the user makes.
-    var onEdit: (() -> Void)? { get set }
+        /// The editor calls this after each edit the user makes.
+        var onEdit: (() -> Void)? { get set }
 
-    /// Puts the caret at the end of the text and scrolls there, ready for
-    /// typing.
-    func showEnd()
+        /// Puts the caret at the end of the text and scrolls there, ready
+        /// for typing.
+        func showEnd()
+    }
 }
 
 @MainActor
@@ -116,16 +119,15 @@ final class JournalSession {
     private(set) var state = State.loading
 
     /// The journal as it stands in the editor, unsaved edits included.
-    /// Empty until an editor is connected.
-    var text: String { editor?.contents ?? "" }
+    var text: String { editor.contents }
 
     /// Whether there are unsaved changes. This compares the whole text, so
     /// it is too slow to ask on every keystroke. Before the journal has
     /// been read, anything typed counts.
     var isDirty: Bool { fileIsGone || text != (base ?? "") }
 
-    /// The view that holds the text. Nil until `start` connects one.
-    @ObservationIgnored private var editor: JournalEditor?
+    /// The view that holds the text.
+    @ObservationIgnored let editor: Editor
 
     /// The text the file held the last time the session read it or saved
     /// to it. See the top of this file. Nil until the file has first been
@@ -147,7 +149,7 @@ final class JournalSession {
     /// The most recently queued job, which the next job waits for. It
     /// stays here after it has finished, which does no harm: waiting for a
     /// finished job takes no time. See `enqueue`.
-    private var lastWork: Task<Void, Never>?
+    private var lastJob: Task<Void, Never>?
 
     /// The countdown to the next save. Nil when no save is due. See
     /// `saveSoon`.
@@ -159,9 +161,11 @@ final class JournalSession {
     /// Tells the time. The tests pass their own, to make time go by.
     private let now: () -> Date
 
-    init(store: JournalStore = JournalStore(), now: @escaping () -> Date = Date.init) {
+    init(editor: Editor, store: JournalStore = JournalStore(), now: @escaping () -> Date = Date.init) {
+        self.editor = editor
         self.store = store
         self.now = now
+        editor.onEdit = { [weak self] in self?.saveSoon() }
         store.onChange = { [weak self] in
             // The store reports a possible change: read the file. If the
             // read fails, nothing is lost. The next report leads to another
@@ -173,7 +177,7 @@ final class JournalSession {
 
     // MARK: One job at a time
 
-    /// Runs `work` once every job queued before it has completely
+    /// Runs `job` once every job queued before it has completely
     /// finished. Returns the task that does so, for a caller that wants to
     /// wait for it.
     ///
@@ -187,36 +191,24 @@ final class JournalSession {
     /// This is a common way to make one: each new task starts by waiting
     /// for the task before it.
     @discardableResult
-    private func enqueue(_ work: @escaping () async -> Void) -> Task<Void, Never> {
-        let previous = lastWork
+    private func enqueue(_ job: @escaping () async -> Void) -> Task<Void, Never> {
+        let previous = lastJob
         let task = Task {
             await previous?.value
-            await work()
+            await job()
         }
-        lastWork = task
+        lastJob = task
         return task
     }
 
     // MARK: Launch
 
-    /// Connects the editor and, the first time, reads the journal. Returns
-    /// once the journal has been read, which is retried every 5 seconds
-    /// until it works. Nothing stops the retrying sooner, not even
-    /// cancelling the task that called this. There is no separate step to
-    /// open the file: the store finds it on the first read.
-    ///
-    /// iOS can rebuild the window, and this is then called again with a
-    /// new editor. The new editor is given the text the old one had, and
-    /// the journal isn't read a second time.
-    func start(with editor: JournalEditor) async {
-        // The text in the editor being replaced. Nil the first time.
-        let text = self.editor?.contents
-        self.editor = editor
-        editor.onEdit = { [weak self] in self?.saveSoon() }
-        if let text {
-            editor.replaceText(with: text)
-            return
-        }
+    /// Reads the journal. The app calls this once, at launch. Returns once
+    /// the journal has been read, which is retried every 5 seconds until it
+    /// works. Nothing stops the retrying sooner, not even cancelling the
+    /// task that called this. There is no separate step to open the file:
+    /// the store finds it on the first read.
+    func start() async {
         await enqueue { [self] in
             while base == nil {
                 do {
@@ -256,10 +248,9 @@ final class JournalSession {
     func userReturned() {
         guard let leftAt else { return }
         self.leftAt = nil
-        guard let editor,
-              now().timeIntervalSince(leftAt) >= Self.timeAwayBeforeNewSection else { return }
+        guard now().timeIntervalSince(leftAt) >= Self.timeAwayBeforeNewSection else { return }
         let text = editor.contents
-        let newText = JournalMerge.startingNewSection(text)
+        let newText = TextHelpers.startingNewSection(text)
         if newText != text {
             editor.replaceText(with: newText)
             saveSoon()
@@ -369,12 +360,12 @@ final class JournalSession {
             // section. A missing file is an empty journal.
             let onDisk = onDisk ?? ""
             base = onDisk
-            editor?.replaceText(with: JournalMerge.startingNewSection(onDisk) + local)
+            editor.replaceText(with: TextHelpers.startingNewSection(onDisk) + local)
             // With nothing typed, the editor has just gone from empty to
             // the whole journal: show the end, ready to write. Otherwise
             // the caret is in what the user is typing, and `replaceText`
             // has kept it there.
-            if local.isEmpty { editor?.showEnd() }
+            if local.isEmpty { editor.showEnd() }
             state = .ready
             // Anything typed, or a rule that was added, is unsaved.
             if isDirty { saveSoon() }
@@ -406,12 +397,12 @@ final class JournalSession {
             break
         case (false, true):
             // Only the file has changed: show its text.
-            editor?.replaceText(with: onDisk)
+            editor.replaceText(with: onDisk)
         case (true, true):
             // Both have changed: show the two merged. The merged text is
             // unsaved, so a save is set off. If it comes to exactly what
             // the file holds, that save finds nothing to do.
-            editor?.replaceText(with: JournalMerge.merge(base: old, local: local, remote: onDisk))
+            editor.replaceText(with: TextHelpers.merge(base: old, local: local, remote: onDisk))
             saveSoon()
         }
     }

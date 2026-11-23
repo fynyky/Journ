@@ -55,11 +55,11 @@ swift test
 
 | Path | What it is |
 | --- | --- |
-| `Source/JournApp.swift` | The entry point, and the app delegate that owns the session and, on the Mac, has it save before the app quits. |
-| `Source/JournalWindow.swift` | The window: the editor, plus a notice when the journal can't be opened. On iPhone and iPad it also has the session save when the app goes into the background. |
-| `Source/JournalTextEditor.swift` | The view: a text view with a centred column and room below the last line. An NSTextView on the Mac and a UITextView on iPhone and iPad, sharing their look and text handling. |
+| `Source/JournApp.swift` | The entry point, and the app delegate that owns the editor and the session, starts the session at launch, and has it save before the app quits on the Mac or goes into the background on iPhone and iPad. |
+| `Source/JournalWindow.swift` | The window: the editor, plus a notice when the journal can't be opened. |
+| `Source/JournalTextEditor.swift` | The editor: the view the user types into, with a centred column and room below the last line. A scroll view around an NSTextView on the Mac, and a UITextView on iPhone and iPad, sharing their look and text handling. |
 | `Source/JournalSession.swift` | The controller: keeps the text in the editor and the text in the file in step. Start here to see how syncing works. |
 | `Source/JournalStore.swift` | The store: the journal as one text to read and write. It finds the file, in iCloud or on the device, folds in conflicting copies, and says when something has changed, except while the app is in the background. |
-| `Source/JournalMerge.swift` | The merger: combines texts that have drifted apart, for the session and the store alike, and works out what to change on screen. |
-| `Tests/` | Tests for the merger, the session and the store. |
+| `Source/TextHelpers.swift` | The text logic: combines texts that have drifted apart, for the session and the store alike, works out what to change on screen, and starts new sections. |
+| `Tests/` | Tests for the text logic, the session and the store. |
 | `Config/` | `Info.plist` additions, and entitlements for the Mac and for iPhone and iPad. |

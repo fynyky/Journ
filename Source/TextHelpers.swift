@@ -1,4 +1,4 @@
-// JournalMerge.swift
+// TextHelpers.swift
 //
 // The text logic for the journal. Nothing here touches files or views, so
 // all of it can be tested on its own.
@@ -31,7 +31,7 @@
 
 import Foundation
 
-enum JournalMerge {
+enum TextHelpers {
     /// Three-way merge. `local` and `remote` each started as `base`, and
     /// the result has the changes made to both.
     ///
@@ -285,7 +285,7 @@ enum JournalMerge {
             var newStart = 0
             // Between one match and the next, every old line was removed
             // and every new line was added.
-            for (oldMatch, newMatch) in JournalMerge.matches(old, new) {
+            for (oldMatch, newMatch) in TextHelpers.matches(old, new) {
                 removed.formUnion(oldStart..<oldMatch)
                 added[oldMatch] = Array(new[newStart..<newMatch])
                 oldStart = oldMatch + 1

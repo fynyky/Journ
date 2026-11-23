@@ -40,7 +40,7 @@
 // - A missing file is reported as missing, not as empty, for the same
 //   reason.
 // - A copy is folded into a journal that exists. It is not made into the
-//   journal, with one exception: see `adoptLocalJournal`.
+//   journal, with one exception: see `adoptDeviceJournal`.
 // - When folding, the journal is written before the copy is deleted, so
 //   being interrupted in between loses nothing.
 
@@ -104,7 +104,7 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
     }()
 
     /// The folder for the on-device journal.
-    private let localFolder: URL
+    private let deviceFolder: URL
 
     /// The iCloud folder, if one was passed in. Only tests pass one. The
     /// app leaves this nil, and `locateJournal` asks the system instead.
@@ -114,15 +114,15 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
     private var journal: URL?
 
     /// Whether the app is in the background, where the store doesn't
-    /// watch. Only ever true on iPhone and iPad. See `setInBackground`.
+    /// watch. Only ever true on iPhone and iPad. See the Watching section.
     private var inBackground = false
 
     /// The app uses the defaults. Tests pass temporary folders.
     init(
-        localFolder: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0],
+        deviceFolder: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0],
         cloudFolder: URL? = nil
     ) {
-        self.localFolder = localFolder
+        self.deviceFolder = deviceFolder
         self.cloudFolder = cloudFolder
         super.init()
         // On iPhone and iPad, hear when the app goes into the background
@@ -167,7 +167,7 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
                     // Nil if the journal has gone missing since the read
                     // above.
                     guard let current = try Self.contents(of: url) else { return nil }
-                    let merged = copies.map(\.text).reduce(current, JournalMerge.union)
+                    let merged = copies.map(\.text).reduce(current, TextHelpers.union)
                     if merged != current {
                         try Data(merged.utf8).write(to: url, options: .atomic)
                     }
@@ -226,17 +226,17 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
         // Asking can take a while the first time.
         let folder = cloudFolder
             ?? FileManager.default.url(forUbiquityContainerIdentifier: nil)?.appendingPathComponent("Documents")
-            ?? localFolder
+            ?? deviceFolder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let journal = folder.appendingPathComponent(Self.fileName)
-        adoptLocalJournal(as: journal)
+        adoptDeviceJournal(as: journal)
         self.journal = journal
         if !inBackground { NSFileCoordinator.addFilePresenter(self) }
         return journal
     }
 
     /// Where the on-device journal is, or would be.
-    private var localJournal: URL { localFolder.appendingPathComponent(Self.fileName) }
+    private var deviceJournal: URL { deviceFolder.appendingPathComponent(Self.fileName) }
 
     /// Copies the on-device journal into iCloud to be the journal, if the
     /// journal is in iCloud and iCloud has no `Journal.md` yet. This is
@@ -256,9 +256,9 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
     ///
     /// Failing here is not an error. The on-device journal stays where it
     /// is, and is folded in once iCloud has a journal.
-    private func adoptLocalJournal(as journal: URL) {
-        guard localJournal != journal,
-              let text = try? coordinate(.reading, localJournal, Self.contents),
+    private func adoptDeviceJournal(as journal: URL) {
+        guard deviceJournal != journal,
+              let text = try? coordinate(.reading, deviceJournal, Self.contents),
               !text.isEmpty else { return }
         try? coordinate(.writing, journal) { url in
             // Checked in the same turn as the write, in case a journal has
@@ -294,7 +294,7 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
             .sorted { $0.path < $1.path }
 
         // The on-device journal, when the journal itself is in iCloud.
-        if localJournal != journal { files.append(localJournal) }
+        if deviceJournal != journal { files.append(deviceJournal) }
 
         return versions.compactMap { version in
             text(at: version.url).map { Copy(text: $0, source: .version(version)) }
@@ -376,27 +376,28 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
         Task { @MainActor in self.onChange?() }
     }
 
-    /// Records that the app has gone into the background or come back, and
-    /// stops or restarts the watching to match.
-    ///
-    /// Does nothing if `inBackground` already has that value. iOS says the
-    /// app has come to the foreground at launch too, when nothing has
-    /// changed.
-    ///
-    /// Must be called on `queue`.
-    private func setInBackground(_ nowInBackground: Bool) {
-        guard nowInBackground != inBackground else { return }
-        inBackground = nowInBackground
+    /// Records that the app has gone into the background and stops
+    /// watching. Must be called on `queue`.
+    private func enterBackground() {
+        guard !inBackground else { return }
+        inBackground = true
         // Until the journal has been located, the store isn't registered.
         // `locateJournal` registers it then, unless the app is in the
         // background.
         guard journal != nil else { return }
-        if nowInBackground {
-            NSFileCoordinator.removeFilePresenter(self)
-        } else {
-            NSFileCoordinator.addFilePresenter(self)
-            somethingChanged()
-        }
+        NSFileCoordinator.removeFilePresenter(self)
+    }
+
+    /// Records that the app has come back, starts watching again and
+    /// reports a possible change made while it was away. Does nothing when
+    /// iOS reports the foreground transition at launch. Must be called on
+    /// `queue`.
+    private func enterForeground() {
+        guard inBackground else { return }
+        inBackground = false
+        guard journal != nil else { return }
+        NSFileCoordinator.addFilePresenter(self)
+        somethingChanged()
     }
 
     #if canImport(UIKit)
@@ -406,11 +407,11 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
     // even if the queue is still busy with earlier file work.
 
     @objc private func appDidEnterBackground() {
-        queue.async { self.setInBackground(true) }
+        queue.async { self.enterBackground() }
     }
 
     @objc private func appWillEnterForeground() {
-        queue.async { self.setInBackground(false) }
+        queue.async { self.enterForeground() }
     }
 
     #endif
@@ -428,14 +429,19 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
     /// The second half of folding: removes copies. A test calls the two
     /// halves separately so that it can change a copy, or add another, in
     /// between.
-    func removeForTesting(_ copies: [Copy]) async throws {
+    func removeCopiesForTesting(_ copies: [Copy]) async throws {
         try await onQueue { try self.removeCopies(copies, of: self.locateJournal()) }
     }
 
-    /// Tells the store the app has gone into the background or come back.
-    /// The tests run on a Mac, where that never happens by itself.
-    func setInBackgroundForTesting(_ inBackground: Bool) async {
-        try? await onQueue { self.setInBackground(inBackground) }
+    /// Tells the store the app has gone into the background. The tests run
+    /// on a Mac, where that never happens by itself.
+    func enterBackgroundForTesting() async {
+        try? await onQueue { self.enterBackground() }
+    }
+
+    /// Tells the store the app has come back from the background.
+    func enterForegroundForTesting() async {
+        try? await onQueue { self.enterForeground() }
     }
 
     // MARK: The queue and turns with files
