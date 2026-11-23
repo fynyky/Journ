@@ -27,11 +27,14 @@
 //   writing, so neither sees a half-written file. See `coordinate`.
 // - Watching: being registered with the system to be told when a file
 //   changes. See the Watching section.
+// - Fetching: asking iCloud to download a newer version of a file as soon
+//   as it has one. See the Fetching section.
 //
 // Threads:
 // - File work can be slow, because a file may have to download first. None
 //   of it runs on the main thread. It runs on `queue`, one piece at a time.
-// - The system reports changes on a second queue, `presenterQueue`.
+// - The system reports changes on a second queue, `presenterQueue`. So
+//   does the fetching query.
 // - `onChange` is called on the main thread.
 //
 // Rules the code keeps to:
@@ -112,6 +115,10 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
 
     /// Where `Journal.md` is. Nil until `locateJournal` has worked it out.
     private var journal: URL?
+
+    /// The query that fetching runs, held here so that it keeps running.
+    /// Nil when the journal isn't in iCloud. See the Fetching section.
+    private var cloudQuery: NSMetadataQuery?
 
     /// Whether the app is in the background, where the store doesn't
     /// watch. Only ever true on iPhone and iPad. See the Watching section.
@@ -217,21 +224,26 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
     ///
     /// The first call also starts the watching, unless the app is in the
     /// background. That happens before anything is read, so a change made
-    /// after the first read is always reported.
+    /// after the first read is always reported. If the journal is in
+    /// iCloud, it starts the fetching too.
     ///
     /// Must be called on `queue`.
     private func locateJournal() throws -> URL {
         if let journal { return journal }
         // The system gives no iCloud folder when iCloud can't be used.
-        // Asking can take a while the first time.
-        let folder = cloudFolder
-            ?? FileManager.default.url(forUbiquityContainerIdentifier: nil)?.appendingPathComponent("Documents")
-            ?? deviceFolder
+        // Asking can take a while the first time. It is only asked when no
+        // folder was passed in, so only the real iCloud folder is fetched
+        // for.
+        let systemCloudFolder = cloudFolder == nil
+            ? FileManager.default.url(forUbiquityContainerIdentifier: nil)?.appendingPathComponent("Documents")
+            : nil
+        let folder = cloudFolder ?? systemCloudFolder ?? deviceFolder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let journal = folder.appendingPathComponent(Self.fileName)
         adoptDeviceJournal(as: journal)
         self.journal = journal
         if !inBackground { NSFileCoordinator.addFilePresenter(self) }
+        if systemCloudFolder != nil { startFetching() }
         return journal
     }
 
@@ -415,6 +427,58 @@ final class JournalStore: NSObject, NSFilePresenter, @unchecked Sendable {
     }
 
     #endif
+
+    // MARK: Fetching
+    //
+    // Watching reports a change only once the changed file is on this
+    // device. Left to itself, iCloud can take a long time to download a
+    // newer version, most of all on iPhone and iPad. But it knows that a
+    // newer version exists well before that, and a metadata query is how
+    // an app asks it. The store keeps one running, and tells iCloud to
+    // download whatever it reports as out of date. When the download
+    // lands, the watching reports it as it would any other change.
+    //
+    // The query is never stopped. While the app is in the background it
+    // reports nothing, and it catches up when the app comes back.
+
+    /// Starts the query. Called once, from `locateJournal`, and only when
+    /// the journal is in the app's own iCloud folder. A test's stand-in
+    /// folder isn't in iCloud, so there is nothing to ask iCloud about.
+    private func startFetching() {
+        let query = NSMetadataQuery()
+        query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
+        // The journal and its numbered duplicates.
+        query.predicate = NSPredicate(format: "%K LIKE '*.md'", NSMetadataItemFSNameKey)
+        // The query reports here, like the watching does.
+        query.operationQueue = presenterQueue
+        let center = NotificationCenter.default
+        // The first report lists every file. Later ones come when any of
+        // them changes.
+        for name in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
+            center.addObserver(self, selector: #selector(fetchNewerVersions), name: name, object: query)
+        }
+        cloudQuery = query
+        // A query has to be started on the main thread.
+        DispatchQueue.main.async { query.start() }
+    }
+
+    /// Called by the query, on `presenterQueue`. Tells iCloud to download
+    /// every file it has a newer version of.
+    ///
+    /// The query also reports while a download is under way, so a file can
+    /// be asked for more than once. Asking again does nothing.
+    @objc private func fetchNewerVersions(_ report: Notification) {
+        guard let query = report.object as? NSMetadataQuery else { return }
+        // The results must not change while they are being gone through.
+        query.disableUpdates()
+        defer { query.enableUpdates() }
+        for case let item as NSMetadataItem in query.results {
+            let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
+            guard status != NSMetadataUbiquitousItemDownloadingStatusCurrent,
+                  let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL else { continue }
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+        }
+    }
 
     // MARK: For tests
     //
