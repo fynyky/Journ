@@ -10,7 +10,8 @@
 //
 // The session keeps no copy of the text. It asks the editor for it when it
 // needs it. What it does keep is `base`: the text the file held the last
-// time the session read it or saved to it.
+// time the session read it or saved to it. Until the file has first been
+// read there is no `base`.
 //
 // Everything else rests on `base`:
 // - The text is "dirty", meaning it has unsaved changes, when the editor's
@@ -26,11 +27,27 @@
 //      text is then unsaved, and is saved like any other edit.
 //
 // `refresh` is where the three cases are told apart. It is the only place
-// the file's text comes into the session.
+// the file's text comes into the session. The first read is different:
+// with no `base` there is nothing to tell apart, and everything in the
+// editor is new. See `refresh`.
+//
+// The session also starts a new section at the end of the journal when the
+// user comes to the app, so that they can start writing straight away. What
+// is already there is old content, and the new section goes after it:
+// - When the app is opened, the old content is what the file holds.
+//   Everything in the editor was typed while the file was being read, so it
+//   is new, and goes in the new section.
+// - When the user comes back after 30 minutes or more away, the old content
+//   is everything in the editor.
+// After less time away than that nothing is touched, so that switching
+// between apps doesn't lose the user's place. Only these two add a rule:
+// changes read from the file never do.
 //
 // What happens when:
-// - Launch: the file is read and handled as a change from outside. That
-//   way anything typed while it loaded is kept, and merged in after it.
+// - Launch: the file is read, and the editor is given the file's text, a
+//   new section, and anything typed while it loaded.
+// - The user comes back to the app after 30 minutes or more away: a new
+//   section is started after all the text.
 // - The user types: the text is saved within 3 seconds.
 // - The store reports a possible change: the file is read, and the three
 //   cases decide what to do.
@@ -75,6 +92,10 @@ protocol JournalEditor: AnyObject {
 
     /// The editor calls this after each edit the user makes.
     var onEdit: (() -> Void)? { get set }
+
+    /// Puts the caret at the end of the text and scrolls there, ready for
+    /// typing.
+    func showEnd()
 }
 
 @MainActor
@@ -99,15 +120,17 @@ final class JournalSession {
     var text: String { editor?.contents ?? "" }
 
     /// Whether there are unsaved changes. This compares the whole text, so
-    /// it is too slow to ask on every keystroke.
-    var isDirty: Bool { fileIsGone || text != base }
+    /// it is too slow to ask on every keystroke. Before the journal has
+    /// been read, anything typed counts.
+    var isDirty: Bool { fileIsGone || text != (base ?? "") }
 
     /// The view that holds the text. Nil until `start` connects one.
     @ObservationIgnored private var editor: JournalEditor?
 
     /// The text the file held the last time the session read it or saved
-    /// to it. See the top of this file.
-    private var base = ""
+    /// to it. See the top of this file. Nil until the file has first been
+    /// read. A missing file reads as empty.
+    private var base: String?
 
     /// True when the file has disappeared while the session holds text
     /// from it. The text then counts as unsaved until a save has put it
@@ -130,8 +153,15 @@ final class JournalSession {
     /// `saveSoon`.
     private var saveTimer: Task<Void, Never>?
 
-    init(store: JournalStore = JournalStore()) {
+    /// When the user left the app. Nil while they are here.
+    private var leftAt: Date?
+
+    /// Tells the time. The tests pass their own, to make time go by.
+    private let now: () -> Date
+
+    init(store: JournalStore = JournalStore(), now: @escaping () -> Date = Date.init) {
         self.store = store
+        self.now = now
         store.onChange = { [weak self] in
             // The store reports a possible change: read the file. If the
             // read fails, nothing is lost. The next report leads to another
@@ -171,7 +201,9 @@ final class JournalSession {
 
     /// Connects the editor and, the first time, reads the journal. Returns
     /// once the journal has been read, which is retried every 5 seconds
-    /// until it works.
+    /// until it works. Nothing stops the retrying sooner, not even
+    /// cancelling the task that called this. There is no separate step to
+    /// open the file: the store finds it on the first read.
     ///
     /// iOS can rebuild the window, and this is then called again with a
     /// new editor. The new editor is given the text the old one had, and
@@ -183,37 +215,56 @@ final class JournalSession {
         editor.onEdit = { [weak self] in self?.saveSoon() }
         if let text {
             editor.replaceText(with: text)
-        } else {
-            await enqueue { await self.open() }.value
+            return
         }
+        await enqueue { [self] in
+            while base == nil {
+                do {
+                    // The store starts watching before it reads, so a
+                    // change made after this read is one it will report.
+                    try await refresh()
+                } catch {
+                    log.error("Journal could not be opened: \(error)")
+                    state = .error
+                    try? await Task.sleep(for: .seconds(5))
+                }
+            }
+        }.value
     }
 
-    /// Reads the journal for the first time, trying again every 5 seconds
-    /// until it works. Nothing stops it sooner, not even cancelling the
-    /// task that called `start`. There is no separate step to open the
-    /// file: the store finds it on the first read.
-    private func open() async {
-        while true {
-            do {
-                // Text may have been typed while the file was being read.
-                // `refresh` allows for that: it handles the file's text as
-                // a change from outside, and merges the typing in after it.
-                //
-                // The store starts watching before it reads, so a change
-                // made after this read is one it will report.
-                try await refresh()
-                state = .ready
-                // Text typed before `start` connected the editor set off
-                // no save. Nor did `refresh`, if the journal turned out to
-                // be empty or missing. So one is set off here.
-                if isDirty { saveSoon() }
-                return
-            } catch {
-                log.error("Journal could not be opened: \(error)")
-                state = .error
-                try? await Task.sleep(for: .seconds(5))
-            }
+    // MARK: New sections
+
+    /// How long the user must have been away for a new section to be
+    /// started when they come back.
+    static let timeAwayBeforeNewSection: TimeInterval = 30 * 60
+
+    /// The app calls this when the user leaves it: when it is no longer the
+    /// app in front on the Mac, or goes into the background on iPhone and
+    /// iPad.
+    func userLeft() {
+        leftAt = now()
+    }
+
+    /// The app calls this when the user comes back to it. If they were
+    /// away for long enough, everything in the editor is old content, and a
+    /// new section is started after it, to be saved like any other edit.
+    ///
+    /// That holds before the journal has been read too. The editor then
+    /// has only what was typed since the app was opened, and the section
+    /// goes after that. When the journal is read, its text is older still,
+    /// and goes above all of it, with a rule of its own: see `refresh`.
+    func userReturned() {
+        guard let leftAt else { return }
+        self.leftAt = nil
+        guard let editor,
+              now().timeIntervalSince(leftAt) >= Self.timeAwayBeforeNewSection else { return }
+        let text = editor.contents
+        let newText = JournalMerge.startingNewSection(text)
+        if newText != text {
+            editor.replaceText(with: newText)
+            saveSoon()
         }
+        editor.showEnd()
     }
 
     // MARK: Saving
@@ -256,9 +307,9 @@ final class JournalSession {
         saveTimer?.cancel()
         saveTimer = nil
         // Until the journal has been read there is nothing to save over,
-        // and this would wait behind `open`, which may be retrying for a
-        // long time. `open` sets off a save itself once it has worked.
-        guard state == .ready else { return }
+        // and this would wait behind the first read, which may be retrying
+        // for a long time. The first read sets off a save itself once it has worked.
+        guard base != nil else { return }
         await enqueue { [self] in
             // More than one try, in case the file changes again between a
             // refusal and the next try.
@@ -266,9 +317,9 @@ final class JournalSession {
                 // The text is noted first, because the user can keep
                 // typing while the store works.
                 let snapshot = text
-                guard fileIsGone || snapshot != base else { return }
+                guard let old = base, fileIsGone || snapshot != old else { return }
                 do {
-                    try await store.save(snapshot, replacing: base)
+                    try await store.save(snapshot, replacing: old)
                     // The file now holds `snapshot`.
                     base = snapshot
                     fileIsGone = false
@@ -293,9 +344,11 @@ final class JournalSession {
 
     // MARK: Changes from outside
 
-    /// Reads the file and brings the editor and `base` up to date with it,
-    /// going by the three cases at the top of this file. This is the only
-    /// place the file's text comes into the session.
+    /// Reads the file and brings the editor and `base` up to date with it.
+    /// This is the only place the file's text comes into the session.
+    ///
+    /// The first read, with no `base` yet, starts a new section. Every
+    /// read after that goes by the three cases at the top of this file.
     ///
     /// Called at launch, when the store reports a possible change, and
     /// when the store refuses a save. The store also reports each of the
@@ -304,7 +357,31 @@ final class JournalSession {
     ///
     /// Throws if the file can't be read, having changed nothing.
     private func refresh() async throws {
-        guard let onDisk = try await store.read() else {
+        let onDisk = try await store.read()
+        // The editor's text is taken now, after the read, because the user
+        // can keep typing while the store reads.
+        let local = text
+
+        guard let old = base else {
+            // The first read. Opening the app always starts a new section
+            // after what the file holds. Everything in the editor was typed
+            // while it was being read, so it is new, and goes in the new
+            // section. A missing file is an empty journal.
+            let onDisk = onDisk ?? ""
+            base = onDisk
+            editor?.replaceText(with: JournalMerge.startingNewSection(onDisk) + local)
+            // With nothing typed, the editor has just gone from empty to
+            // the whole journal: show the end, ready to write. Otherwise
+            // the caret is in what the user is typing, and `replaceText`
+            // has kept it there.
+            if local.isEmpty { editor?.showEnd() }
+            state = .ready
+            // Anything typed, or a rule that was added, is unsaved.
+            if isDirty { saveSoon() }
+            return
+        }
+
+        guard let onDisk else {
             // There is no file. If there was one, it has been deleted or
             // moved. That isn't taken for the journal being emptied: the
             // text here may be the only copy left. It stays, counts as
@@ -312,17 +389,13 @@ final class JournalSession {
             //
             // With an empty `base` there never was a file, and there is
             // nothing to do.
-            if !base.isEmpty, !fileIsGone {
+            if !old.isEmpty, !fileIsGone {
                 fileIsGone = true
                 saveSoon()
             }
             return
         }
 
-        // The editor's text is taken now, after the read, because the user
-        // can keep typing while the store reads.
-        let local = text
-        let old = base
         base = onDisk
         fileIsGone = false
         // (has the editor changed?, has the file changed?)

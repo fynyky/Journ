@@ -109,45 +109,6 @@ private enum Style {
     }
 }
 
-/// What the session uses. It is written once for both platforms, on top of
-/// the five members that each `JournalTextView` provides.
-extension JournalTextView: JournalEditor {
-    /// The text, leaving out anything an input method is still composing.
-    var contents: String {
-        guard let composing = composingRange else { return plainText }
-        return (plainText as NSString).replacingCharacters(in: composing, with: "")
-    }
-
-    /// Changes the text to `newText`, keeping the caret or selection with
-    /// the text around it.
-    ///
-    /// Only the stretch that differs is replaced. The rest stays laid out
-    /// as it was, which in a long journal is nearly all of the work.
-    ///
-    /// The change can't be undone, and it clears the undo history, because
-    /// earlier undo steps refer to positions that may no longer exist.
-    ///
-    /// The text is changed directly, so `onEdit` isn't called.
-    func replaceText(with newText: String) {
-        // With nothing to change, text being composed is left alone too.
-        guard newText != contents else { return }
-        // A change from outside replaces any text being composed.
-        discardComposition()
-        let oldText = plainText
-        let oldSelection = selection
-        let start = JournalMerge.remap(cursor: oldSelection.location, from: oldText, to: newText)
-        // A plain caret is a selection that ends where it starts.
-        let end = oldSelection.length == 0
-            ? start
-            : JournalMerge.remap(cursor: NSMaxRange(oldSelection), from: oldText, to: newText)
-
-        let change = JournalMerge.change(from: oldText, to: newText)
-        replace(change.range, with: NSAttributedString(string: change.text, attributes: Style.attributes))
-        undoManager?.removeAllActions()
-        selection = NSRange(location: start, length: max(0, end - start))
-    }
-}
-
 #if os(macOS)
 
 // MARK: - Mac
@@ -309,6 +270,14 @@ final class JournalTextView: NSTextView {
         window?.makeFirstResponder(self)
     }
 
+    /// Puts the caret at the end of the text and scrolls there, so that
+    /// the last line is in the middle of the window.
+    func showEnd() {
+        window?.makeFirstResponder(self)
+        selection = NSRange(location: (plainText as NSString).length, length: 0)
+        scrollToEndOfDocument(nil)
+    }
+
     /// AppKit calls this whenever the view resizes to fit its text: on
     /// typing, pasting and loading. If the view was scrolled to the bottom,
     /// this scrolls to the new bottom, so the last line stays in the middle
@@ -428,6 +397,52 @@ final class JournalTextView: UITextView, UITextViewDelegate {
         super.didMoveToWindow()
         if window != nil { becomeFirstResponder() }
     }
+
+    /// Brings up the keyboard, puts the caret at the end of the text and
+    /// scrolls there. Setting `selection` does the scrolling.
+    func showEnd() {
+        becomeFirstResponder()
+        selection = NSRange(location: (plainText as NSString).length, length: 0)
+    }
 }
 
 #endif
+
+/// What the session uses. It is written once for both platforms, on top of
+/// the five members that each `JournalTextView` provides.
+extension JournalTextView: JournalEditor {
+    /// The text, leaving out anything an input method is still composing.
+    var contents: String {
+        guard let composing = composingRange else { return plainText }
+        return (plainText as NSString).replacingCharacters(in: composing, with: "")
+    }
+
+    /// Changes the text to `newText`, keeping the caret or selection with
+    /// the text around it.
+    ///
+    /// Only the stretch that differs is replaced. The rest stays laid out
+    /// as it was, which in a long journal is nearly all of the work.
+    ///
+    /// The change can't be undone, and it clears the undo history, because
+    /// earlier undo steps refer to positions that may no longer exist.
+    ///
+    /// The text is changed directly, so `onEdit` isn't called.
+    func replaceText(with newText: String) {
+        // With nothing to change, text being composed is left alone too.
+        guard newText != contents else { return }
+        // A change from outside replaces any text being composed.
+        discardComposition()
+        let oldText = plainText
+        let oldSelection = selection
+        let start = JournalMerge.remap(cursor: oldSelection.location, from: oldText, to: newText)
+        // A plain caret is a selection that ends where it starts.
+        let end = oldSelection.length == 0
+            ? start
+            : JournalMerge.remap(cursor: NSMaxRange(oldSelection), from: oldText, to: newText)
+
+        let change = JournalMerge.change(from: oldText, to: newText)
+        replace(change.range, with: NSAttributedString(string: change.text, attributes: Style.attributes))
+        undoManager?.removeAllActions()
+        selection = NSRange(location: start, length: max(0, end - start))
+    }
+}

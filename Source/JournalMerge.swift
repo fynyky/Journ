@@ -12,6 +12,8 @@
 //   to show new text with as little disturbance as it can. The first finds
 //   the part of the text that actually differs. The second works out where
 //   the caret should end up.
+// - `startingNewSection(_:)`: JournalSession uses this to start a new
+//   section at the end of the journal when the user comes to the app.
 //
 // Words used in this file:
 // - Base, local and remote: in a three-way merge, `base` is the text both
@@ -40,8 +42,6 @@ enum JournalMerge {
     /// - A line the two sides changed differently is kept in both versions.
     ///
     /// With an empty `base`, that comes to `remote` followed by `local`.
-    /// This is how text typed before the journal has loaded ends up at the
-    /// end of it.
     ///
     /// Identical lines can't be told apart. If each side deletes a
     /// different one of two lines that are the same, both go.
@@ -178,6 +178,37 @@ enum JournalMerge {
         // Not between the two halves of a surrogate pair. See `change`.
         if position > 0, position < units.count, UTF16.isTrailSurrogate(units[position]) { position -= 1 }
         return position
+    }
+
+    /// `text` with a new section started at its end, for the user to write
+    /// in. Sections are divided by Markdown rules: lines of three or more
+    /// hyphens.
+    ///
+    /// A rule is added, with a blank line above it and one below it to
+    /// write on. Without the one above, Markdown would read the line before
+    /// the rule as a heading. Blank lines and spaces that were at the end
+    /// of `text` are replaced, not added to.
+    ///
+    /// If the last section is empty, it will do as the new one, and `text`
+    /// is kept as it is, given a final newline if it has none. Spaces, tabs
+    /// and blank lines count as empty. The top of the journal starts a
+    /// section without a rule, so a journal with nothing in it gets none.
+    ///
+    /// Either way the result is empty or ends with a newline, so text
+    /// added after it starts on a line of its own.
+    static func startingNewSection(_ text: String) -> String {
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let lastRule = lines.lastIndex { line in
+            let marks = line.trimmingCharacters(in: .whitespaces)
+            return marks.count >= 3 && marks.allSatisfy { $0 == "-" }
+        }
+        let lastSection = lines[(lastRule.map { $0 + 1 } ?? 0)...]
+        guard lastSection.contains(where: { !$0.allSatisfy(\.isWhitespace) }) else {
+            return text.isEmpty || text.last!.isNewline ? text : text + "\n"
+        }
+        var written = Substring(text)
+        while written.last?.isWhitespace == true { written.removeLast() }
+        return written + "\n\n---\n\n"
     }
 
     /// The position at which each line starts, and one more entry at the

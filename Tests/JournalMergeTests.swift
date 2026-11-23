@@ -129,6 +129,39 @@ final class JournalMergeTests: XCTestCase {
         XCTAssertEqual(JournalMerge.remap(cursor: 3, from: "A\nB\nC", to: "top\nA\nC"), 6)
     }
 
+    // MARK: New section
+
+    func testNewSectionAddsARuleWithABlankLineEachSide() {
+        XCTAssertEqual(JournalMerge.startingNewSection("monday"), "monday\n\n---\n\n")
+        XCTAssertEqual(JournalMerge.startingNewSection("monday\n"), "monday\n\n---\n\n")
+        XCTAssertEqual(JournalMerge.startingNewSection("monday\n\n\n \t\n"), "monday\n\n---\n\n")
+        XCTAssertEqual(JournalMerge.startingNewSection("a\n\n---\n\nb"), "a\n\n---\n\nb\n\n---\n\n")
+    }
+
+    /// The last section is empty, so it will do. Nothing is changed, not
+    /// even the blank space in it, except that a final newline is added if
+    /// there is none.
+    func testNewSectionIsNotAddedAfterAnEmptyOne() {
+        for text in ["a\n\n---\n\n", "a\n---\n", "a\n\n--- \n\n \t\n\n", "a\n\n-----\n"] {
+            XCTAssertEqual(JournalMerge.startingNewSection(text), text, text.debugDescription)
+        }
+        XCTAssertEqual(JournalMerge.startingNewSection("a\n\n---"), "a\n\n---\n")
+    }
+
+    /// The top of the journal starts a section without a rule.
+    func testNewSectionIsNotAddedToAnEmptyJournal() {
+        for text in ["", "\n\n", " \t\n", "---\n\n"] {
+            XCTAssertEqual(JournalMerge.startingNewSection(text), text, text.debugDescription)
+        }
+    }
+
+    /// Only a line of three or more hyphens, and nothing else, is a rule.
+    func testNewSectionTellsARuleFromOtherLines() {
+        for text in ["a\n--", "a\n--- b", "a\n- - -", "a\n***"] {
+            XCTAssertEqual(JournalMerge.startingNewSection(text), text + "\n\n---\n\n", text.debugDescription)
+        }
+    }
+
     // MARK: What changed
 
     func testChangeIsTheOneStretchThatDiffers() {

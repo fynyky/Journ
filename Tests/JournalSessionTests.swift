@@ -22,16 +22,32 @@ private final class FakeEditor: JournalEditor {
     /// Each text it was given to show that wasn't what it had already.
     var shown: [String] = []
 
+    /// How many times it was told to show the end of the text.
+    var timesEndShown = 0
+
     func replaceText(with text: String) {
         if text != contents { shown.append(text) }
         contents = text
     }
+
+    func showEnd() {
+        timesEndShown += 1
+    }
 }
 
+///
+/// Opening the app starts a new section after a journal that doesn't end
+/// with an empty one. That is tested under "New sections". Everywhere else
+/// the journal a test launches on ends with a rule, `---`, so that launch
+/// adds nothing and the test is left to what it is about.
 @MainActor
 final class JournalSessionTests: XCTestCase {
     /// Each session's editor, so tests can type into it before it starts.
     private var editors: [ObjectIdentifier: FakeEditor] = [:]
+
+    /// The time the sessions are told it is. It stands still unless a test
+    /// moves it on.
+    private var now = Date()
 
     private var folder: URL!
     private var cloudFolder: URL { folder.appendingPathComponent("Cloud") }
@@ -53,7 +69,7 @@ final class JournalSessionTests: XCTestCase {
     /// that has something to ask of the store passes its own.
     private func makeSession(iCloud: Bool = true, store: JournalStore? = nil) -> JournalSession {
         let store = store ?? JournalStore(localFolder: localFolder, cloudFolder: iCloud ? cloudFolder : nil)
-        let session = JournalSession(store: store)
+        let session = JournalSession(store: store, now: { [unowned self] in now })
         editors[ObjectIdentifier(session)] = FakeEditor()
         return session
     }
@@ -94,23 +110,23 @@ final class JournalSessionTests: XCTestCase {
     // MARK: Launch
 
     func testLoadsTheJournal() async throws {
-        try write("monday\n")
+        try write("monday\n---\n")
         let session = makeSession()
         XCTAssertEqual(session.state, .loading)
         await start(session)
         XCTAssertEqual(session.state, .ready)
-        XCTAssertEqual(session.text, "monday\n")
+        XCTAssertEqual(session.text, "monday\n---\n")
         XCTAssertFalse(session.isDirty)
     }
 
     func testTextTypedBeforeTheJournalLoadsIsAppendedAndSaved() async throws {
-        try write("monday\n")
+        try write("monday\n---\n")
         let session = makeSession()
         type("typed early", in: session)
         await start(session)
-        XCTAssertEqual(session.text, "monday\ntyped early")
-        try await wait { text(of: journal) == "monday\ntyped early" }
-        XCTAssertEqual(text(of: journal), "monday\ntyped early")
+        XCTAssertEqual(session.text, "monday\n---\ntyped early")
+        try await wait { text(of: journal) == "monday\n---\ntyped early" }
+        XCTAssertEqual(text(of: journal), "monday\n---\ntyped early")
     }
 
     func testAnEmptyJournalIsNotCreatedUntilThereIsText() async throws {
@@ -136,26 +152,26 @@ final class JournalSessionTests: XCTestCase {
     /// As at a quit: a save that is asked for is done at once, without
     /// waiting to fall due.
     func testSaveAskedForIsDoneAtOnce() async throws {
-        try write("monday\n")
+        try write("monday\n---\n")
         let session = makeSession()
         await start(session)
-        type("monday\ntyped", in: session)
+        type("monday\n---\ntyped", in: session)
         await session.save()
-        XCTAssertEqual(text(of: journal), "monday\ntyped")
+        XCTAssertEqual(text(of: journal), "monday\n---\ntyped")
         XCTAssertFalse(session.isDirty)
     }
 
     /// A quit comes too soon after another device's change for the store
     /// to have said anything of it. The one save merges it all the same.
     func testSaveAskedForMergesAChangeTheSessionHasNotHeardOf() async throws {
-        try write("monday\n")
+        try write("monday\n---\n")
         let session = makeSession()
         await start(session)
-        try write("monday\nfrom phone\n")
-        type("monday\nfrom mac", in: session)
+        try write("monday\n---\nfrom phone\n")
+        type("monday\n---\nfrom mac", in: session)
         await session.save()
-        XCTAssertEqual(session.text, "monday\nfrom phone\nfrom mac")
-        XCTAssertEqual(text(of: journal), "monday\nfrom phone\nfrom mac")
+        XCTAssertEqual(session.text, "monday\n---\nfrom phone\nfrom mac")
+        XCTAssertEqual(text(of: journal), "monday\n---\nfrom phone\nfrom mac")
         XCTAssertFalse(session.isDirty)
     }
 
@@ -222,24 +238,24 @@ final class JournalSessionTests: XCTestCase {
     // MARK: Changes from another device
 
     func testChangeFromAnotherDeviceReplacesCleanText() async throws {
-        try write("monday\n")
+        try write("monday\n---\n")
         let session = makeSession()
         await start(session)
-        try write("monday\ntuesday\n")
-        try await wait { session.text == "monday\ntuesday\n" }
-        XCTAssertEqual(session.text, "monday\ntuesday\n")
+        try write("monday\n---\ntuesday\n")
+        try await wait { session.text == "monday\n---\ntuesday\n" }
+        XCTAssertEqual(session.text, "monday\n---\ntuesday\n")
         XCTAssertFalse(session.isDirty)
     }
 
     func testChangeFromAnotherDeviceMergesWithUnsavedTyping() async throws {
-        try write("monday\n")
+        try write("monday\n---\n")
         let session = makeSession()
         await start(session)
-        try write("monday\nfrom phone\n")
-        type("monday\nfrom mac", in: session)
-        try await wait { text(of: journal) == "monday\nfrom phone\nfrom mac" }
-        XCTAssertEqual(session.text, "monday\nfrom phone\nfrom mac")
-        XCTAssertEqual(text(of: journal), "monday\nfrom phone\nfrom mac")
+        try write("monday\n---\nfrom phone\n")
+        type("monday\n---\nfrom mac", in: session)
+        try await wait { text(of: journal) == "monday\n---\nfrom phone\nfrom mac" }
+        XCTAssertEqual(session.text, "monday\n---\nfrom phone\nfrom mac")
+        XCTAssertEqual(text(of: journal), "monday\n---\nfrom phone\nfrom mac")
     }
 
     /// The store refuses to write over a change the session hasn't merged.
@@ -247,16 +263,16 @@ final class JournalSessionTests: XCTestCase {
     /// kept from watching here, so the refusal is the only way the session
     /// can come to know of the change.
     func testSavingNeverOverwritesAChangeFromAnotherDevice() async throws {
-        try write("monday\n")
+        try write("monday\n---\n")
         let store = JournalStore(localFolder: localFolder, cloudFolder: cloudFolder)
         let session = makeSession(store: store)
         await start(session)
         await store.setInBackgroundForTesting(true)
-        try write("monday\nfrom phone\n")
-        type("monday\nfrom mac", in: session)
-        try await wait { text(of: journal) == "monday\nfrom phone\nfrom mac" }
-        XCTAssertEqual(session.text, "monday\nfrom phone\nfrom mac")
-        XCTAssertEqual(text(of: journal), "monday\nfrom phone\nfrom mac")
+        try write("monday\n---\nfrom phone\n")
+        type("monday\n---\nfrom mac", in: session)
+        try await wait { text(of: journal) == "monday\n---\nfrom phone\nfrom mac" }
+        XCTAssertEqual(session.text, "monday\n---\nfrom phone\nfrom mac")
+        XCTAssertEqual(text(of: journal), "monday\n---\nfrom phone\nfrom mac")
         XCTAssertFalse(session.isDirty)
     }
 
@@ -272,13 +288,13 @@ final class JournalSessionTests: XCTestCase {
     /// As when the file is deleted or moved away on another device. That
     /// isn't the journal being emptied: the text stays and is written back.
     func testJournalThatDisappearsIsWrittenBack() async throws {
-        try write("monday\ntuesday\n")
+        try write("monday\ntuesday\n---\n")
         let session = makeSession()
         await start(session)
         try FileManager.default.removeItem(at: journal)
-        try await wait { text(of: journal) == "monday\ntuesday\n" && !session.isDirty }
-        XCTAssertEqual(session.text, "monday\ntuesday\n")
-        XCTAssertEqual(text(of: journal), "monday\ntuesday\n")
+        try await wait { text(of: journal) == "monday\ntuesday\n---\n" && !session.isDirty }
+        XCTAssertEqual(session.text, "monday\ntuesday\n---\n")
+        XCTAssertEqual(text(of: journal), "monday\ntuesday\n---\n")
         XCTAssertFalse(session.isDirty)
     }
 
@@ -286,38 +302,38 @@ final class JournalSessionTests: XCTestCase {
     /// its return is merged against what it last held, so only the changes
     /// are added, not every line a second time.
     func testJournalThatComesBackChangedIsMergedNotDoubled() async throws {
-        try write("monday\n")
+        try write("monday\n---\n")
         let session = makeSession()
         await start(session)
         try FileManager.default.removeItem(at: journal)
         try await wait { session.isDirty }
-        type("monday\nfrom mac", in: session)
-        try write("monday\nfrom phone\n")
-        try await wait { text(of: journal) == "monday\nfrom phone\nfrom mac" }
-        XCTAssertEqual(session.text, "monday\nfrom phone\nfrom mac")
-        XCTAssertEqual(text(of: journal), "monday\nfrom phone\nfrom mac")
+        type("monday\n---\nfrom mac", in: session)
+        try write("monday\n---\nfrom phone\n")
+        try await wait { text(of: journal) == "monday\n---\nfrom phone\nfrom mac" }
+        XCTAssertEqual(session.text, "monday\n---\nfrom phone\nfrom mac")
+        XCTAssertEqual(text(of: journal), "monday\n---\nfrom phone\nfrom mac")
     }
 
     // MARK: Conflicts
 
     func testDuplicateJournalIsMergedInSavedAndRemoved() async throws {
         try write("monday\n")
-        try write("started on a new device\n", to: cloudFolder.appendingPathComponent("Journal 2.md"))
+        try write("started on a new device\n---\n", to: cloudFolder.appendingPathComponent("Journal 2.md"))
         let session = makeSession()
         await start(session)
         try await wait { (try? FileManager.default.contentsOfDirectory(atPath: cloudFolder.path)) == ["Journal.md"] }
-        XCTAssertEqual(session.text, "monday\nstarted on a new device\n")
-        XCTAssertEqual(text(of: journal), "monday\nstarted on a new device\n")
+        XCTAssertEqual(session.text, "monday\nstarted on a new device\n---\n")
+        XCTAssertEqual(text(of: journal), "monday\nstarted on a new device\n---\n")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cloudFolder.path), ["Journal.md"])
     }
 
     func testJournalKeptOnThisMacIsMergedIntoTheICloudOne() async throws {
         try write("monday\n")
-        try write("written without iCloud\n", to: localJournal)
+        try write("written without iCloud\n---\n", to: localJournal)
         let session = makeSession()
         await start(session)
         try await wait { !FileManager.default.fileExists(atPath: localJournal.path) }
-        XCTAssertEqual(text(of: journal), "monday\nwritten without iCloud\n")
+        XCTAssertEqual(text(of: journal), "monday\nwritten without iCloud\n---\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: localJournal.path))
     }
 
@@ -325,12 +341,12 @@ final class JournalSessionTests: XCTestCase {
     /// it, and iCloud has no journal yet. The one kept on this Mac becomes
     /// the iCloud journal.
     func testJournalKeptOnThisMacBecomesTheICloudOneIfThereIsNone() async throws {
-        try write("written without iCloud\n", to: localJournal)
+        try write("written without iCloud\n---\n", to: localJournal)
         let session = makeSession()
         await start(session)
-        XCTAssertEqual(session.text, "written without iCloud\n")
+        XCTAssertEqual(session.text, "written without iCloud\n---\n")
         XCTAssertFalse(session.isDirty)
-        XCTAssertEqual(text(of: journal), "written without iCloud\n")
+        XCTAssertEqual(text(of: journal), "written without iCloud\n---\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: localJournal.path))
     }
 
@@ -339,42 +355,42 @@ final class JournalSessionTests: XCTestCase {
     /// for the journal with everything else deleted. The text is put back
     /// first, and that one folded into it.
     func testJournalKeptOnThisMacIsNotTakenForOneThatHasGoneMissing() async throws {
-        try write("monday\ntuesday\n")
+        try write("monday\ntuesday\n---\n")
         let session = makeSession()
         await start(session)
         let editor = editor(of: session)
         editor.shown = []
         try write("old stray\n", to: localJournal)
         try FileManager.default.removeItem(at: journal)
-        try await wait { session.text == "monday\ntuesday\nold stray\n" }
-        XCTAssertEqual(editor.shown, ["monday\ntuesday\nold stray\n"])
-        XCTAssertEqual(text(of: journal), "monday\ntuesday\nold stray\n")
+        try await wait { session.text == "monday\ntuesday\n---\nold stray\n" }
+        XCTAssertEqual(editor.shown, ["monday\ntuesday\n---\nold stray\n"])
+        XCTAssertEqual(text(of: journal), "monday\ntuesday\n---\nold stray\n")
         XCTAssertFalse(FileManager.default.fileExists(atPath: localJournal.path))
     }
 
     func testConflictWhereBothChangedTheSameLineKeepsBoth() async throws {
-        try write("monday\nwent for a walk\ntuesday\n")
-        try write("monday\nwent for a run\ntuesday\n", to: cloudFolder.appendingPathComponent("Journal 2.md"))
+        try write("monday\nwent for a walk\ntuesday\n---\n")
+        try write("monday\nwent for a run\ntuesday\n---\n", to: cloudFolder.appendingPathComponent("Journal 2.md"))
         let session = makeSession()
         await start(session)
-        try await wait { text(of: journal) == "monday\nwent for a walk\nwent for a run\ntuesday\n" }
-        XCTAssertEqual(text(of: journal), "monday\nwent for a walk\nwent for a run\ntuesday\n")
+        try await wait { text(of: journal) == "monday\nwent for a walk\nwent for a run\ntuesday\n---\n" }
+        XCTAssertEqual(text(of: journal), "monday\nwent for a walk\nwent for a run\ntuesday\n---\n")
     }
 
     /// The journal changes to the other device's text, with this device's
     /// kept beside it as a copy. The editor is shown the two combined, and
     /// never the other device's text alone, with this device's line gone.
     func testConflictReachesTheEditorAsOneChange() async throws {
-        try write("monday\nfrom mac\n")
+        try write("monday\nfrom mac\n---\n")
         let session = makeSession()
         await start(session)
         let editor = editor(of: session)
         editor.shown = []
-        try write("monday\nfrom mac\n", to: cloudFolder.appendingPathComponent("Journal 2.md"))
-        try write("monday\nfrom phone\n")
-        try await wait { session.text == "monday\nfrom phone\nfrom mac\n" }
-        XCTAssertEqual(editor.shown, ["monday\nfrom phone\nfrom mac\n"])
-        XCTAssertEqual(text(of: journal), "monday\nfrom phone\nfrom mac\n")
+        try write("monday\nfrom mac\n---\n", to: cloudFolder.appendingPathComponent("Journal 2.md"))
+        try write("monday\nfrom phone\n---\n")
+        try await wait { session.text == "monday\nfrom phone\nfrom mac\n---\n" }
+        XCTAssertEqual(editor.shown, ["monday\nfrom phone\nfrom mac\n---\n"])
+        XCTAssertEqual(text(of: journal), "monday\nfrom phone\nfrom mac\n---\n")
     }
 
     /// A copy is folded into the file, not into the editor. So one that
@@ -382,31 +398,31 @@ final class JournalSessionTests: XCTestCase {
     /// too, doesn't bring the old wording back.
     func testCopyDoesNotBringBackALineBeingReworded() async throws {
         let copy = cloudFolder.appendingPathComponent("Journal 2.md")
-        try write("monday\nwent for a walk\n")
+        try write("monday\nwent for a walk\n---\n")
         let session = makeSession()
         await start(session)
-        type("monday\nwent for a long walk\n", in: session)
-        try write("monday\nwent for a walk\n", to: copy)
+        type("monday\nwent for a long walk\n---\n", in: session)
+        try write("monday\nwent for a walk\n---\n", to: copy)
         try await wait {
-            !FileManager.default.fileExists(atPath: copy.path) && text(of: journal) == "monday\nwent for a long walk\n"
+            !FileManager.default.fileExists(atPath: copy.path) && text(of: journal) == "monday\nwent for a long walk\n---\n"
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
-        XCTAssertEqual(session.text, "monday\nwent for a long walk\n")
-        XCTAssertEqual(text(of: journal), "monday\nwent for a long walk\n")
+        XCTAssertEqual(session.text, "monday\nwent for a long walk\n---\n")
+        XCTAssertEqual(text(of: journal), "monday\nwent for a long walk\n---\n")
     }
 
     /// With the journal's file gone, a copy must not be made into the
     /// journal: it would pass for the journal with everything else deleted.
     /// The text is put back first, and the copy folded into that.
     func testCopyIsNotTakenForAJournalThatHasGoneMissing() async throws {
-        try write("monday\ntuesday\n")
+        try write("monday\ntuesday\n---\n")
         let session = makeSession()
         await start(session)
         try write("old stray\n", to: cloudFolder.appendingPathComponent("Journal 2.md"))
         try FileManager.default.removeItem(at: journal)
-        try await wait { session.text == "monday\ntuesday\nold stray\n" }
-        XCTAssertEqual(session.text, "monday\ntuesday\nold stray\n")
-        XCTAssertEqual(text(of: journal), "monday\ntuesday\nold stray\n")
+        try await wait { session.text == "monday\ntuesday\n---\nold stray\n" }
+        XCTAssertEqual(session.text, "monday\ntuesday\n---\nold stray\n")
+        XCTAssertEqual(text(of: journal), "monday\ntuesday\n---\nold stray\n")
     }
 
     /// Between being found and being removed, one copy gains a line and
@@ -435,12 +451,167 @@ final class JournalSessionTests: XCTestCase {
     /// likely the user's own, and must not be folded in and removed.
     func testAFileTheUserNamedLikeTheJournalIsLeftAlone() async throws {
         let archive = cloudFolder.appendingPathComponent("Journal 2025.md")
-        try write("monday\n")
+        try write("monday\n---\n")
         try write("last year\n", to: archive)
         let session = makeSession()
         await start(session)
-        XCTAssertEqual(session.text, "monday\n")
+        XCTAssertEqual(session.text, "monday\n---\n")
         XCTAssertEqual(text(of: archive), "last year\n")
+    }
+
+    // MARK: New sections
+
+    func testOpeningTheAppStartsANewSection() async throws {
+        try write("monday\n")
+        let session = makeSession()
+        await start(session)
+        XCTAssertEqual(session.text, "monday\n\n---\n\n")
+        XCTAssertEqual(editor(of: session).timesEndShown, 1)
+        try await wait { text(of: journal) == "monday\n\n---\n\n" }
+        XCTAssertEqual(text(of: journal), "monday\n\n---\n\n")
+    }
+
+    /// The journal already ends with an empty section, so the end is shown
+    /// and nothing is changed.
+    func testOpeningTheAppOntoAnEmptySectionOnlyShowsTheEnd() async throws {
+        try write("monday\n\n---\n")
+        let session = makeSession()
+        await start(session)
+        XCTAssertEqual(session.text, "monday\n\n---\n")
+        XCTAssertEqual(editor(of: session).timesEndShown, 1)
+        XCTAssertFalse(session.isDirty)
+    }
+
+    /// What the file holds is the old content. Text typed while it loads
+    /// is new, so it goes in the new section, under the rule. The caret
+    /// stays in what is being typed: the end isn't shown.
+    func testTextTypedBeforeTheJournalLoadsGoesInTheNewSection() async throws {
+        try write("monday\n")
+        let session = makeSession()
+        type("typed early", in: session)
+        await start(session)
+        XCTAssertEqual(session.text, "monday\n\n---\n\ntyped early")
+        XCTAssertEqual(editor(of: session).timesEndShown, 0)
+        try await wait { text(of: journal) == "monday\n\n---\n\ntyped early" }
+        XCTAssertEqual(text(of: journal), "monday\n\n---\n\ntyped early")
+    }
+
+    /// The same, onto a journal that already ends with an empty section.
+    func testTextTypedBeforeTheJournalLoadsGetsNoSecondRule() async throws {
+        try write("monday\n\n---\n\n")
+        let session = makeSession()
+        type("typed early", in: session)
+        await start(session)
+        XCTAssertEqual(session.text, "monday\n\n---\n\ntyped early")
+    }
+
+    func testComingBackSoonLeavesTheJournalAlone() async throws {
+        try write("monday\n---\n")
+        let session = makeSession()
+        await start(session)
+        type("monday\n---\ntuesday", in: session)
+        session.userLeft()
+        now += JournalSession.timeAwayBeforeNewSection - 1
+        session.userReturned()
+        XCTAssertEqual(session.text, "monday\n---\ntuesday")
+        // Once, at launch.
+        XCTAssertEqual(editor(of: session).timesEndShown, 1)
+    }
+
+    /// Everything in the editor is the old content, text not yet saved
+    /// included. The new section goes after all of it.
+    func testComingBackAfterLongAwayStartsANewSection() async throws {
+        try write("monday\n---\n")
+        let session = makeSession()
+        await start(session)
+        type("monday\n---\ntuesday", in: session)
+        XCTAssertTrue(session.isDirty)
+        session.userLeft()
+        now += JournalSession.timeAwayBeforeNewSection
+        session.userReturned()
+        XCTAssertEqual(session.text, "monday\n---\ntuesday\n\n---\n\n")
+        // At launch, and now.
+        XCTAssertEqual(editor(of: session).timesEndShown, 2)
+        try await wait { text(of: journal) == "monday\n---\ntuesday\n\n---\n\n" }
+        XCTAssertEqual(text(of: journal), "monday\n---\ntuesday\n\n---\n\n")
+
+        // Each time away counts once. Being told again that they are back
+        // starts nothing more.
+        type("monday\n---\ntuesday\n\n---\n\nwednesday", in: session)
+        session.userReturned()
+        XCTAssertEqual(session.text, "monday\n---\ntuesday\n\n---\n\nwednesday")
+    }
+
+    func testComingBackAfterLongAwayOntoAnEmptySectionOnlyShowsTheEnd() async throws {
+        try write("monday\n---\n")
+        let session = makeSession()
+        await start(session)
+        session.userLeft()
+        now += JournalSession.timeAwayBeforeNewSection
+        session.userReturned()
+        XCTAssertEqual(session.text, "monday\n---\n")
+        XCTAssertEqual(editor(of: session).timesEndShown, 2)
+        XCTAssertFalse(session.isDirty)
+    }
+
+    /// The journal is slow to load. What was typed in the meantime is all
+    /// the editor has, so after a long time away it is old content, and a
+    /// new section goes after it. When the journal does load, its text is
+    /// older still: it goes first, with a rule between it and what was
+    /// typed.
+    func testComingBackAfterLongAwayBeforeTheJournalLoads() async throws {
+        try write("monday\n")
+        let session = makeSession()
+        let editor = editor(of: session)
+        // The editor is connected, but the journal can't be read yet.
+        try FileManager.default.removeItem(at: journal)
+        try FileManager.default.createDirectory(at: journal, withIntermediateDirectories: false)
+        let opening = Task { await start(session) }
+        try await wait { session.state == .error }
+
+        type("typed early", in: session)
+        session.userLeft()
+        now += JournalSession.timeAwayBeforeNewSection
+        session.userReturned()
+        XCTAssertEqual(session.text, "typed early\n\n---\n\n")
+        XCTAssertEqual(editor.timesEndShown, 1)
+
+        try FileManager.default.removeItem(at: journal)
+        try write("monday\n")
+        await opening.value
+        XCTAssertEqual(session.text, "monday\n\n---\n\ntyped early\n\n---\n\n")
+        try await wait { text(of: journal) == session.text }
+        XCTAssertEqual(text(of: journal), "monday\n\n---\n\ntyped early\n\n---\n\n")
+    }
+
+    /// With nothing typed, there is no old content to put a rule after.
+    func testComingBackAfterLongAwayBeforeTheJournalLoadsWithNothingTyped() async throws {
+        try write("monday\n")
+        let session = makeSession()
+        try FileManager.default.removeItem(at: journal)
+        try FileManager.default.createDirectory(at: journal, withIntermediateDirectories: false)
+        let opening = Task { await start(session) }
+        try await wait { session.state == .error }
+
+        session.userLeft()
+        now += JournalSession.timeAwayBeforeNewSection
+        session.userReturned()
+        XCTAssertEqual(session.text, "")
+
+        try FileManager.default.removeItem(at: journal)
+        try write("monday\n")
+        await opening.value
+        XCTAssertEqual(session.text, "monday\n\n---\n\n")
+    }
+
+    /// The journal ends with a rule and no newline. What was typed while
+    /// it loaded still starts on a line of its own.
+    func testTextTypedBeforeTheJournalLoadsStartsOnItsOwnLine() async throws {
+        try write("monday\n\n---")
+        let session = makeSession()
+        type("typed early", in: session)
+        await start(session)
+        XCTAssertEqual(session.text, "monday\n\n---\ntyped early")
     }
 
     // MARK: Background
@@ -453,37 +624,37 @@ final class JournalSessionTests: XCTestCase {
     /// so a change made then is seen only once the app is back. Nothing
     /// asks the session to look: the store says something may have changed.
     func testChangeMadeWhileInTheBackgroundIsSeenOnReturn() async throws {
-        try write("monday\n")
+        try write("monday\n---\n")
         let store = JournalStore(localFolder: localFolder, cloudFolder: cloudFolder)
         let session = makeSession(store: store)
         await start(session)
         await store.setInBackgroundForTesting(true)
-        try write("monday\ntuesday\n")
+        try write("monday\n---\ntuesday\n")
         // Longer than the store takes to hear of a change when watching.
         try await Task.sleep(for: .seconds(2))
-        XCTAssertEqual(session.text, "monday\n")
+        XCTAssertEqual(session.text, "monday\n---\n")
 
         await store.setInBackgroundForTesting(false)
-        try await wait { session.text == "monday\ntuesday\n" }
-        XCTAssertEqual(session.text, "monday\ntuesday\n")
+        try await wait { session.text == "monday\n---\ntuesday\n" }
+        XCTAssertEqual(session.text, "monday\n---\ntuesday\n")
     }
 
     /// Back from the background, the store watches as it did before. The
     /// change made while away has been seen by the time the next is made,
     /// so only by watching can the store come to know of that one.
     func testChangesAreSeenAgainAfterAReturnFromTheBackground() async throws {
-        try write("monday\n")
+        try write("monday\n---\n")
         let store = JournalStore(localFolder: localFolder, cloudFolder: cloudFolder)
         let session = makeSession(store: store)
         await start(session)
         await store.setInBackgroundForTesting(true)
-        try write("monday\ntuesday\n")
+        try write("monday\n---\ntuesday\n")
         await store.setInBackgroundForTesting(false)
-        try await wait { session.text == "monday\ntuesday\n" }
+        try await wait { session.text == "monday\n---\ntuesday\n" }
 
-        try write("monday\ntuesday\nwednesday\n")
-        try await wait { session.text == "monday\ntuesday\nwednesday\n" }
-        XCTAssertEqual(session.text, "monday\ntuesday\nwednesday\n")
+        try write("monday\n---\ntuesday\nwednesday\n")
+        try await wait { session.text == "monday\n---\ntuesday\nwednesday\n" }
+        XCTAssertEqual(session.text, "monday\n---\ntuesday\nwednesday\n")
     }
 
     // MARK: Failures
@@ -503,11 +674,11 @@ final class JournalSessionTests: XCTestCase {
         XCTAssertTrue(session.isDirty)
 
         try FileManager.default.removeItem(at: journal)
-        try write("monday\n")
+        try write("monday\n---\n")
         await opening.value
         XCTAssertEqual(session.state, .ready)
-        try await wait { text(of: journal) == "monday\ntyped" }
-        XCTAssertEqual(text(of: journal), "monday\ntyped")
+        try await wait { text(of: journal) == "monday\n---\ntyped" }
+        XCTAssertEqual(text(of: journal), "monday\n---\ntyped")
     }
 
     /// Nothing in the app cancels the task that starts the session, so the
@@ -520,10 +691,10 @@ final class JournalSessionTests: XCTestCase {
 
         opening.cancel()
         try FileManager.default.removeItem(at: journal)
-        try write("monday\n")
+        try write("monday\n---\n")
         await opening.value
         XCTAssertEqual(session.state, .ready)
-        XCTAssertEqual(session.text, "monday\n")
+        XCTAssertEqual(session.text, "monday\n---\n")
     }
 
     func testJournalThatIsNotUTF8IsLeftAlone() async throws {
