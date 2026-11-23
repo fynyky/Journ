@@ -93,6 +93,10 @@ final class JournalTextEditor: NSScrollView {
         // title bar. The text view has its own space at the top.
         automaticallyAdjustsContentInsets = false
         contentInsets = NSEdgeInsetsZero
+        // The find bar goes along the bottom. At the top it would sit under
+        // the window's close, minimise and zoom buttons, which the hidden
+        // title bar leaves over the content.
+        findBarPosition = .belowContent
         documentView = textView
         textView.onEdit = { [weak self] in self?.onEdit?() }
     }

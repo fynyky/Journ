@@ -20,6 +20,11 @@ struct JournalWindow: Scene {
                 .frame(minWidth: 210, minHeight: 160)
         }
         .windowStyle(.hiddenTitleBar)
+        // Adds Find (⌘F and the rest) to the Edit menu, along with
+        // Spelling, Substitutions and the like. SwiftUI leaves them out
+        // otherwise, and without the menu items the text view's find bar
+        // has no way to open.
+        .commands { TextEditingCommands() }
     }
 
     #else
