@@ -304,6 +304,9 @@ final class JournalTextEditor: UITextView, UITextViewDelegate {
         backgroundColor = .systemBackground
         alwaysBounceVertical = true
         keyboardDismissMode = .interactive
+        // The system find bar: ⌘F on a hardware keyboard, Find Selection in
+        // the menu over selected text, and the window's find button.
+        isFindInteractionEnabled = true
     }
 
     @available(*, unavailable)

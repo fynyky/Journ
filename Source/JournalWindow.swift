@@ -33,6 +33,7 @@ struct JournalWindow: Scene {
         WindowGroup {
             // Edge to edge, but clear of the status bar and the keyboard.
             content
+                .overlay(alignment: .topTrailing) { FindButton(editor: editor) }
                 .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
         }
     }
@@ -55,6 +56,43 @@ struct JournalWindow: Scene {
             }
     }
 }
+
+#if os(iOS)
+/// A button in the top-right corner that opens the find bar. It shows only
+/// while the keyboard is down, when the journal is being read rather than
+/// written, so it is never in view while typing.
+private struct FindButton: View {
+    let editor: JournalTextEditor
+    @State private var keyboardIsUp = false
+
+    var body: some View {
+        ZStack {
+            if !keyboardIsUp {
+                Button {
+                    editor.findInteraction?.presentFindNavigator(showingReplace: false)
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .background(.regularMaterial, in: Circle())
+                }
+                // Grey like the text around it, not the accent colour.
+                .buttonStyle(.plain)
+                .accessibilityLabel("Find")
+                .padding(.trailing, 16)
+                .transition(.opacity)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.2)) { keyboardIsUp = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.2)) { keyboardIsUp = false }
+        }
+    }
+}
+#endif
 
 /// Shows a view that already exists, made with AppKit or UIKit, in
 /// SwiftUI. SwiftUI makes and throws away values of this struct freely,
