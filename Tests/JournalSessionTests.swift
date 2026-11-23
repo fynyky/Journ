@@ -166,29 +166,45 @@ final class JournalSessionTests: XCTestCase {
         XCTAssertFalse(session.isDirty)
     }
 
-    /// Typing that never pauses is saved all the same, every few seconds.
-    /// And no oftener than that: the store hears of each save about a
-    /// second afterwards, which must not set off another.
-    func testTypingThatNeverPausesIsSavedEveryFewSeconds() async throws {
+    /// Nothing is saved while the user is typing. The save comes a second
+    /// after they stop.
+    func testTypingIsSavedOnceItPauses() async throws {
+        let session = makeSession()
+        await session.start()
+        // Three seconds of typing.
+        for count in 1...20 {
+            type(String(repeating: ".", count: count), in: session)
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertNil(text(of: journal))
+        }
+        try await wait { text(of: journal) != nil }
+        XCTAssertEqual(text(of: journal), String(repeating: ".", count: 20))
+    }
+
+    /// Typing that never pauses is saved all the same, ten seconds in. And
+    /// only then: the store hears of the save about a second afterwards,
+    /// which must not set off another.
+    func testTypingThatNeverPausesIsSavedAfterTenSeconds() async throws {
         let session = makeSession()
         await session.start()
         let clock = ContinuousClock()
+        let started = clock.now
         var saves: [(text: String, at: ContinuousClock.Instant)] = []
-        // Eight seconds or so of typing. Saves fall due about three and six
-        // seconds in.
-        for count in 1...55 {
+        // Fourteen seconds or so of typing.
+        for count in 1...90 {
             type(String(repeating: ".", count: count), in: session)
             try await Task.sleep(for: .milliseconds(150))
             if let saved = text(of: journal), saved != saves.last?.text {
                 saves.append((saved, clock.now))
             }
         }
-        XCTAssertGreaterThanOrEqual(saves.count, 2)
-        for (earlier, later) in zip(saves, saves.dropFirst()) {
-            XCTAssertGreaterThan(earlier.at.duration(to: later.at), .seconds(2))
+        XCTAssertEqual(saves.count, 1)
+        if let save = saves.first {
+            XCTAssertGreaterThan(started.duration(to: save.at), .seconds(9))
+            XCTAssertLessThan(started.duration(to: save.at), .seconds(12))
         }
         try await wait { text(of: journal) == session.text }
-        XCTAssertEqual(text(of: journal), String(repeating: ".", count: 55))
+        XCTAssertEqual(text(of: journal), String(repeating: ".", count: 90))
     }
 
     /// A save can be held up for as long as iCloud keeps the file, which is
@@ -390,10 +406,15 @@ final class JournalSessionTests: XCTestCase {
     func testCopyDoesNotBringBackALineBeingReworded() async throws {
         let copy = cloudFolder.appendingPathComponent("Journal 2.md")
         try write("monday\nwent for a walk\n---\n")
-        let session = makeSession()
+        let store = JournalStore(deviceFolder: deviceFolder, cloudFolder: cloudFolder)
+        let session = makeSession(store: store)
         await session.start()
         type("monday\nwent for a long walk\n---\n", in: session)
         try write("monday\nwent for a walk\n---\n", to: copy)
+        // The copy is reported at once, not when the system gets round to
+        // it, so that it is folded in before the typing is saved. Folded in
+        // after that, it would add the old wording to the file.
+        store.onChange?()
         try await wait {
             !FileManager.default.fileExists(atPath: copy.path) && text(of: journal) == "monday\nwent for a long walk\n---\n"
         }

@@ -48,7 +48,8 @@
 //   new section, and anything typed while it loaded.
 // - The user comes back to the app after 30 minutes or more away: a new
 //   section is started after all the text.
-// - The user types: the text is saved within 3 seconds.
+// - The user types: the text is saved 1 second after they stop. Typing
+//   that doesn't stop is saved every 10 seconds.
 // - The store reports a possible change: the file is read, and the three
 //   cases decide what to do.
 // - The store refuses a save: the file changed before the session heard of
@@ -155,6 +156,10 @@ final class JournalSession {
     /// `saveSoon`.
     private var saveTimer: Task<Void, Never>?
 
+    /// The latest the save now due may be put off to. Nil when no save is
+    /// due. See `saveSoon`.
+    private var latestSave: ContinuousClock.Instant?
+
     /// When the user left the app. Nil while they are here.
     private var leftAt: Date?
 
@@ -260,18 +265,29 @@ final class JournalSession {
 
     // MARK: Saving
 
-    /// Makes sure the text is saved within `delay` from now. If a save is
-    /// already due, does nothing: more typing doesn't push the save back.
-    /// So with the default, nothing typed goes unsaved for more than 3
-    /// seconds, however long the user types without a pause.
+    /// How long the user can type without a pause before the text is
+    /// saved anyway.
+    static let longestUnsaved: Duration = .seconds(10)
+
+    /// Sets the text to be saved `delay` from now, in place of any save
+    /// already due. Called on every edit, so with the default the text is
+    /// saved once the user has stopped typing for 1 second. Every save
+    /// reads and writes the whole journal, and saving at pauses keeps that
+    /// from happening over and over while they type.
     ///
-    /// The delay isn't shorter because every save reads and writes the
-    /// whole journal.
-    private func saveSoon(within delay: Duration = .seconds(3)) {
-        guard saveTimer == nil else { return }
+    /// A save can only be put off so far: it happens no later than
+    /// `longestUnsaved` after it first became due. So typing that never
+    /// pauses is still saved, every 10 seconds.
+    private func saveSoon(within delay: Duration = .seconds(1)) {
+        let now = ContinuousClock.now
+        let latest = latestSave ?? now + Self.longestUnsaved
+        latestSave = latest
+        let due = min(now + delay, latest)
+        saveTimer?.cancel()
         saveTimer = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            // Cancelled if `save` was called sooner for another reason.
+            try? await Task.sleep(until: due, clock: .continuous)
+            // Cancelled if a later call set a new time, or if `save` was
+            // called sooner for another reason.
             guard !Task.isCancelled, let self else { return }
             saveTimer = nil
             await save()
@@ -297,6 +313,7 @@ final class JournalSession {
         // This save replaces one that was due later.
         saveTimer?.cancel()
         saveTimer = nil
+        latestSave = nil
         // Until the journal has been read there is nothing to save over,
         // and this would wait behind the first read, which may be retrying
         // for a long time. The first read sets off a save itself once it has worked.
