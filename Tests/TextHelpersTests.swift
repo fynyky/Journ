@@ -40,10 +40,39 @@ final class TextHelpersTests: XCTestCase {
         XCTAssertEqual(TextHelpers.merge(base: "a\nb\nc", local: "a\nc", remote: "a\nb\nc\nd"), "a\nc\nd")
     }
 
-    /// Neither edit can be preferred, so both stay.
-    func testSameLineEditedBothWaysKeepsBoth() {
+    func testEditsToDifferentPartsOfALineBothApply() {
+        XCTAssertEqual(TextHelpers.merge(base: "a\nteh cat sat on the mat\nz",
+                                         local: "a\nthe cat sat on the mat\nz",
+                                         remote: "a\nteh cat sat on the mat today\nz"),
+                       "a\nthe cat sat on the mat today\nz")
+        XCTAssertEqual(TextHelpers.merge(base: "Buy milk", local: "Buy milk and eggs", remote: "Buy oat milk"),
+                       "Buy oat milk and eggs")
+        // One side fixes a word while the other is still typing the line.
+        XCTAssertEqual(TextHelpers.merge(base: "note: hel", local: "note: hello wor", remote: "Note: hel"),
+                       "Note: hello wor")
+    }
+
+    /// One side splits a line in two while the other edits a word in it.
+    func testEditsToTheSameLinesMergeAcrossLineBreaks() {
+        XCTAssertEqual(TextHelpers.merge(base: "one two three\n", local: "one\ntwo three\n", remote: "one two four\n"),
+                       "one\ntwo four\n")
+    }
+
+    /// Neither edit can be preferred, so both stay, each as a whole line.
+    func testSameWordsEditedBothWaysKeepsBothLines() {
         XCTAssertEqual(TextHelpers.merge(base: "a\nb\nc", local: "a\nb mac\nc", remote: "a\nb phone\nc"),
                        "a\nb phone\nb mac\nc")
+        XCTAssertEqual(TextHelpers.merge(base: "Buy milk", local: "Buy bread", remote: "Buy eggs"),
+                       "Buy eggs\nBuy bread")
+        // One clash in a line keeps the whole line both ways, though the
+        // other edits to it could have been merged.
+        XCTAssertEqual(TextHelpers.merge(base: "teh cat sat", local: "the cat ran", remote: "teh dog hid"),
+                       "teh dog hid\nthe cat ran")
+    }
+
+    /// The edit is kept, as nothing written is lost.
+    func testLineDeletedOnOneSideAndEditedOnTheOtherIsKept() {
+        XCTAssertEqual(TextHelpers.merge(base: "a\nb\nc", local: "a\nc", remote: "a\nb more\nc"), "a\nb more\nc")
     }
 
     /// One side moved a line to the end while the other added one there.
@@ -290,6 +319,31 @@ final class TextHelpersTests: XCTestCase {
             }
             XCTAssertTrue(Set(merged).isSubset(of: Set(local + remote)), context)
             XCTAssertLessThanOrEqual(merged.count, local.count + remote.count, context)
+        }
+    }
+
+    /// Each side changes different words of the same lines. The result is
+    /// what either change makes of the other side's text.
+    func testFuzzEditsToDifferentWordsBothApply() {
+        var texts = Texts(seed: 4)
+        for _ in 0..<2000 {
+            // Words that never repeat, so each change has one place to go.
+            let count = 2 + texts.lines().count
+            let base = (0..<count).map { "w\($0)" }
+            var local = base
+            var remote = base
+            // The first word is the local side's to change, the last is
+            // the remote side's, and the ones between go to either.
+            for index in base.indices {
+                let isLocal = index == 0 || (index < count - 1 && texts.lines().count.isMultiple(of: 2))
+                let change = texts.lines().count % 3
+                let new = change == 0 ? nil : change == 1 ? "x\(index)" : "w\(index) y\(index)"
+                if isLocal { local[index] = new ?? "" } else { remote[index] = new ?? "" }
+            }
+            let expected = base.indices.map { local[$0] != base[$0] ? local[$0] : remote[$0] }
+            func line(_ words: [String]) -> String { words.joined(separator: ",") }
+            XCTAssertEqual(TextHelpers.mergeLines(base: [line(base)], local: [line(local)], remote: [line(remote)]),
+                           [line(expected)], "base \(base) local \(local) remote \(remote)")
         }
     }
 

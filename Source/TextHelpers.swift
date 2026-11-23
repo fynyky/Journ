@@ -19,10 +19,13 @@
 // - Base, local and remote: in a three-way merge, `base` is the text both
 //   sides started from, `local` is what the editor has now, and `remote` is
 //   what the file has now.
-// - A line: text is compared and merged a whole line at a time. A change
-//   within a line counts as that line being removed and another added.
-// - A match: a line that two texts have in common, with its position in
-//   each. Everything else is built on finding matches: see `matches`.
+// - A line: text is compared a whole line at a time. A change within a
+//   line counts as that line being removed and another added.
+// - A word: a run of letters and digits, or any other single character,
+//   such as a space or a newline. Only `merge` looks inside lines, and
+//   only at lines both sides changed.
+// - A match: a line, or a word, that two texts have in common, with its
+//   position in each. Everything else is built on finding matches: see `matches`.
 // - An anchor: a non-blank line that appears exactly once in each of two
 //   texts, and so must be the same line in both.
 //
@@ -35,11 +38,16 @@ enum TextHelpers {
     /// Three-way merge. `local` and `remote` each started as `base`, and
     /// the result has the changes made to both.
     ///
+    /// Lines only one side changed are taken from that side. Where both
+    /// sides changed the same lines, the words in them are merged the same
+    /// way: words only one side changed are taken from that side. So two
+    /// edits to different parts of one line both apply.
+    ///
+    /// Where both sides changed the same words, neither can be preferred,
+    /// and the lines are kept in both versions:
     /// - A line either side deleted is dropped.
-    /// - A line either side added is kept. Where both added lines at the
-    ///   same place, `remote`'s go first, so what is being typed here stays
-    ///   last.
-    /// - A line the two sides changed differently is kept in both versions.
+    /// - A line either side added is kept. `remote`'s go first, so what is
+    ///   being typed here stays last.
     ///
     /// With an empty `base`, that comes to `remote` followed by `local`.
     ///
@@ -62,6 +70,58 @@ enum TextHelpers {
     /// the splitting and joining. It isn't private so that the tests can
     /// call it directly.
     static func mergeLines(base: [String], local: [String], remote: [String]) -> [String] {
+        mergeParts(base: base, local: local, remote: remote) { base, local, remote in
+            // Both sides changed these lines. Merge them as words. The
+            // newline that ends each line is a word too, so the merged
+            // words join back into lines.
+            let merged = try? mergeParts(base: words(base), local: words(local), remote: words(remote)) { _, _, _ in
+                throw Clash()
+            }
+            return merged.map { lines($0.joined()) } ?? keepingBoth(base: Array(base), local: Array(local), remote: Array(remote))
+        }
+    }
+
+    /// Thrown when both sides changed the same words.
+    private struct Clash: Error {}
+
+    /// A three-way merge of lists of parts: lines, or words. The parts that
+    /// neither side changed divide the lists into stretches. Each stretch
+    /// is taken from whichever side changed it. A stretch both sides
+    /// changed, in different ways, is given to `clash` to settle.
+    private static func mergeParts(
+        base: [String], local: [String], remote: [String],
+        clash: (_ base: ArraySlice<String>, _ local: ArraySlice<String>, _ remote: ArraySlice<String>) throws -> [String]
+    ) rethrows -> [String] {
+        // Where each part of `base` is in the other two, if it is there.
+        // Both include the pair of ends, which closes the last stretch.
+        let inLocal = Dictionary(uniqueKeysWithValues: matches(base, local))
+        let inRemote = Dictionary(uniqueKeysWithValues: matches(base, remote))
+        var merged: [String] = []
+        var start = (base: 0, local: 0, remote: 0)
+        for end in 0...base.count {
+            // A stretch ends at a part that both sides still have.
+            guard let localEnd = inLocal[end], let remoteEnd = inRemote[end] else { continue }
+            let was = base[start.base..<end]
+            let ours = local[start.local..<localEnd]
+            let theirs = remote[start.remote..<remoteEnd]
+            if ours == was {
+                merged += theirs
+            } else if theirs == was || theirs == ours {
+                merged += ours
+            } else {
+                merged += try clash(was, ours, theirs)
+            }
+            if end < base.count { merged.append(base[end]) }
+            start = (end + 1, localEnd + 1, remoteEnd + 1)
+        }
+        return merged
+    }
+
+    /// Settles lines that both sides changed and whose words clash: every
+    /// line either side added is kept, and every line either side removed
+    /// is dropped. A line the two sides edited differently is one that
+    /// both removed and both added, so it is kept in both versions.
+    private static func keepingBoth(base: [String], local: [String], remote: [String]) -> [String] {
         let ours = Changes(from: base, to: local)
         let theirs = Changes(from: base, to: remote)
         var merged: [String] = []
@@ -238,6 +298,20 @@ enum TextHelpers {
         return lines
     }
 
+    /// Splits lines into words. A word is a run of letters and digits, or
+    /// any other single character. Each line's words are followed by a
+    /// newline, so joining all the words gives the lines back.
+    private static func words(_ lines: ArraySlice<String>) -> [String] {
+        var words: [String] = []
+        var inWord = false
+        for character in lines.map({ $0 + "\n" }).joined() {
+            let continuesWord = inWord && (character.isLetter || character.isNumber)
+            if continuesWord { words[words.count - 1].append(character) } else { words.append(String(character)) }
+            inWord = character.isLetter || character.isNumber
+        }
+        return words
+    }
+
     /// Joins lines back into text, with a newline after each. The final
     /// newline is then taken off unless `model` ends with one, so that the
     /// result ends the way `model` does. A blank last line is the
@@ -294,7 +368,8 @@ enum TextHelpers {
         }
     }
 
-    /// Finds the lines `a` and `b` have in common. Returns them as pairs of
+    /// Finds the lines `a` and `b` have in common. It does as well for
+    /// lists of words. Returns them as pairs of
     /// positions, one in `a` and one in `b`, in the order they occur. The
     /// last pair is always the two ends, `(a.count, b.count)`, which
     /// callers use as a final boundary.
