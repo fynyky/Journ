@@ -15,7 +15,7 @@ let package = Package(
         .target(
             name: "JournSync",
             path: "Source",
-            exclude: ["JournApp.swift", "JournalWindow.swift", "JournalTextEditor.swift"]
+            exclude: ["JournApp.swift", "JournalWindow.swift", "JournalTextEditor.swift", "Assets.xcassets"]
         ),
         .testTarget(name: "JournSyncTests", dependencies: ["JournSync"], path: "Tests"),
     ]
