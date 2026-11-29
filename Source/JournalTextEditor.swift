@@ -10,6 +10,7 @@
 //
 // How it looks, the same on Mac, iPhone and iPad:
 // - The text sits in a centered column at most 66 characters wide.
+// - On iPhone and iPad the text follows the text size picked in Settings.
 // - Half a screen of empty space follows the last line. So at the end of
 //   the journal you write in the middle of the screen, not against its
 //   bottom edge.
@@ -39,30 +40,59 @@ private typealias PlatformFont = UIFont
 // MARK: - Shared
 
 /// How the text looks.
+///
+/// On iPhone and iPad the font and line spacing follow the text size the
+/// user picks in Settings, so these are worked out afresh each time they're
+/// read. The Mac has no such setting, and always gets the standard size.
+@MainActor
 private enum Style {
     /// The column's width in characters. The figure is from The Elements
     /// of Typographic Style.
     static let charactersPerLine: CGFloat = 66
 
-    static let font = PlatformFont.monospacedSystemFont(ofSize: 16, weight: .regular)
+    /// The font and line spacing at the standard text size.
+    private static let standardFont = PlatformFont.monospacedSystemFont(ofSize: 16, weight: .regular)
+    private static let standardLineSpacing: CGFloat = 7
 
-    static let attributes: [NSAttributedString.Key: Any] = {
+    #if os(macOS)
+    static var font: NSFont { standardFont }
+    static var lineSpacing: CGFloat { standardLineSpacing }
+    #else
+    /// Scales the standard values as body text scales. The text size is
+    /// read from the app, which is where Settings puts it.
+    private static var metrics: (UIFontMetrics, UITraitCollection) {
+        let size = UIApplication.shared.preferredContentSizeCategory
+        return (UIFontMetrics(forTextStyle: .body), UITraitCollection(preferredContentSizeCategory: size))
+    }
+
+    static var font: UIFont {
+        let (metrics, traits) = metrics
+        return metrics.scaledFont(for: standardFont, compatibleWith: traits)
+    }
+
+    static var lineSpacing: CGFloat {
+        let (metrics, traits) = metrics
+        return metrics.scaledValue(for: standardLineSpacing, compatibleWith: traits)
+    }
+    #endif
+
+    static var attributes: [NSAttributedString.Key: Any] {
         let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.lineSpacing = 7
+        paragraphStyle.lineSpacing = lineSpacing
         #if os(macOS)
         let color = NSColor.textColor
         #else
         let color = UIColor.label
         #endif
         return [.font: font, .foregroundColor: color, .paragraphStyle: paragraphStyle]
-    }()
+    }
 
     /// The width of `charactersPerLine` characters. The font is
     /// monospaced, so any character gives the same width.
-    static let columnWidth: CGFloat = {
+    static var columnWidth: CGFloat {
         let characterWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
         return (characterWidth * charactersPerLine).rounded(.up)
-    }()
+    }
 
     /// The space to leave on each side of the text so that the column is
     /// centered in `width`. Never less than `minimum`, which is what
@@ -307,6 +337,9 @@ final class JournalTextEditor: UITextView, UITextViewDelegate {
         // The system find bar: ⌘F on a hardware keyboard, Find Selection in
         // the menu over selected text, and the window's find button.
         isFindInteractionEnabled = true
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (editor: JournalTextEditor, _) in
+            editor.applyTextSize()
+        }
     }
 
     @available(*, unavailable)
@@ -366,6 +399,21 @@ final class JournalTextEditor: UITextView, UITextViewDelegate {
         // Japanese input. This is called again once the composition is
         // finished.
         if markedTextRange == nil { onEdit?() }
+    }
+
+    /// Restyles all the text for the text size picked in Settings, after
+    /// the user changes it. The column's width changes with the font, so
+    /// the space around the text is recomputed too.
+    ///
+    /// Restyling the text scrolls the view back to the top, so it then
+    /// scrolls to the caret, which is where the user was writing.
+    private func applyTextSize() {
+        let attributes = Style.attributes
+        textStorage.setAttributes(attributes, range: NSRange(location: 0, length: textStorage.length))
+        typingAttributes = attributes
+        setNeedsLayout()
+        layoutIfNeeded()
+        scrollRangeToVisible(selectedRange)
     }
 
     /// Recomputes the space around the text for the view's size: a
